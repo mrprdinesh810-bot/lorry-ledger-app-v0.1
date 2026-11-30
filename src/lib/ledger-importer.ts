@@ -290,13 +290,23 @@ export async function importParsedLedger(
         to_loc: lastLeg?.to_loc || null,
         material: firstLeg?.material || null,
         freight_income: t.totalIncome,
-        payment_status: "pending",
+        payment_status: "paid",
       })
       .select("id")
       .single();
 
     if (tErr || !createdTrip) throw new Error(tErr?.message || "Failed to insert trip");
     tripsAdded++;
+
+    if (t.totalIncome > 0) {
+      await supabase.from("trip_payments").insert({
+        user_id: userId,
+        trip_id: createdTrip.id,
+        amount: t.totalIncome,
+        date: t.date,
+        notes: "Default paid on import",
+      });
+    }
 
     if (t.legs.length > 0) {
       const legRows = t.legs.map((l, idx) => ({

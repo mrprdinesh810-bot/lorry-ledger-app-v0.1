@@ -121,6 +121,36 @@ function TripsPage() {
     load();
   }
 
+  async function togglePaidStatus(t: Trip) {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const received = paidByTrip.get(t.id) ?? 0;
+    const isCurrentlyPaid =
+      t.payment_status === "paid" || (Number(t.freight_income) > 0 && received >= Number(t.freight_income));
+
+    if (isCurrentlyPaid) {
+      // Mark this trip alone as Unpaid (pending)
+      await supabase.from("trip_payments").delete().eq("trip_id", t.id);
+      await supabase.from("trips").update({ payment_status: "pending" }).eq("id", t.id);
+      toast.success(`Trip #${t.trip_number} marked Unpaid (pending)`);
+    } else {
+      // Mark as Paid
+      const remaining = Math.max(0, Number(t.freight_income) - received);
+      if (remaining > 0) {
+        await supabase.from("trip_payments").insert({
+          user_id: user.id,
+          trip_id: t.id,
+          amount: remaining,
+          date: t.date || new Date().toISOString().slice(0, 10),
+          notes: "Marked paid",
+        });
+      }
+      await supabase.from("trips").update({ payment_status: "paid" }).eq("id", t.id);
+      toast.success(`Trip #${t.trip_number} marked Paid`);
+    }
+    load();
+  }
+
   async function renumberTrips() {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
@@ -202,6 +232,7 @@ function TripsPage() {
               <TableHead className="text-right">Income</TableHead>
               <TableHead className="text-right">Received</TableHead>
               <TableHead className="text-right">Pending</TableHead>
+              <TableHead>Payment</TableHead>
 
               <TableHead className="w-32 text-right">Actions</TableHead>
             </TableRow>
@@ -213,7 +244,8 @@ function TripsPage() {
               <TableRow><TableCell colSpan={12} className="text-center py-8 text-muted-foreground">No trips yet.</TableCell></TableRow>
             ) : trips.map((t) => {
               const received = paidByTrip.get(t.id) ?? 0;
-              const pending = Number(t.freight_income) - received;
+              const pending = Math.max(0, Number(t.freight_income) - received);
+              const isPaid = t.payment_status === "paid" || (Number(t.freight_income) > 0 && pending === 0);
               const tripLegs = legsByTrip.get(t.id) ?? [];
               return (
                 <TableRow key={t.id}>
@@ -232,6 +264,17 @@ function TripsPage() {
                   <TableCell className="text-right">{Number(t.freight_income).toLocaleString()}</TableCell>
                   <TableCell className="text-right">{received.toLocaleString()}</TableCell>
                   <TableCell className="text-right font-medium">{pending.toLocaleString()}</TableCell>
+                  <TableCell>
+                    <button
+                      type="button"
+                      onClick={() => togglePaidStatus(t)}
+                      title={isPaid ? "Click to mark Unpaid" : "Click to mark Paid"}
+                    >
+                      <Badge variant={isPaid ? "default" : "destructive"} className="cursor-pointer">
+                        {isPaid ? "Paid" : "Unpaid"}
+                      </Badge>
+                    </button>
+                  </TableCell>
                   <TableCell className="text-right space-x-1">
                     <Button size="sm" variant="ghost" onClick={() => setPaymentsFor(t)}>
                       <Wallet className="h-4 w-4" />
@@ -391,11 +434,20 @@ function TripForm({
     } else {
       const { data, error } = await supabase
         .from("trips")
-        .insert({ ...payload, trip_number: 0 })
+        .insert({ ...payload, trip_number: 0, payment_status: "paid" })
         .select("id")
         .single();
       if (error || !data) { setSaving(false); return toast.error(error?.message ?? "Failed"); }
       tripId = data.id;
+      if (totalIncome > 0) {
+        await supabase.from("trip_payments").insert({
+          user_id: user.id,
+          trip_id: tripId,
+          amount: totalIncome,
+          date,
+          notes: "Default paid",
+        });
+      }
     }
 
     if (tripId) {
