@@ -19,6 +19,8 @@ export type ParsedExpense = {
 export type ParsedTrip = {
   trip_number: number;
   date: string;
+  paid: boolean;
+  paidDate: string;
   legs: ParsedLeg[];
   expenses: ParsedExpense[];
   totalIncome: number;
@@ -123,9 +125,13 @@ export function parseLedgerRows(rows: string[][]): ParsedLedger {
     const tripMatch = first.match(/^TRIP\s*#\s*(\d+)\s*[•\-|]\s*([^•\-|]+)/i);
     if (tripMatch) {
       if (currentTrip) trips.push(currentTrip);
+      const rowText = row.join(" ");
+      const isMarkedUnpaid = /\b(unpaid|pending)\b/i.test(rowText);
       currentTrip = {
         trip_number: parseInt(tripMatch[1], 10),
         date: normalizeDate(tripMatch[2]),
+        paid: !isMarkedUnpaid,
+        paidDate: new Date().toISOString().slice(0, 10),
         legs: [],
         expenses: [],
         totalIncome: 0,
@@ -290,7 +296,7 @@ export async function importParsedLedger(
         to_loc: lastLeg?.to_loc || null,
         material: firstLeg?.material || null,
         freight_income: t.totalIncome,
-        payment_status: "paid",
+        payment_status: t.paid ? "paid" : "pending",
       })
       .select("id")
       .single();
@@ -298,13 +304,13 @@ export async function importParsedLedger(
     if (tErr || !createdTrip) throw new Error(tErr?.message || "Failed to insert trip");
     tripsAdded++;
 
-    if (t.totalIncome > 0) {
+    if (t.paid && t.totalIncome > 0) {
       await supabase.from("trip_payments").insert({
         user_id: userId,
         trip_id: createdTrip.id,
         amount: t.totalIncome,
-        date: t.date,
-        notes: "Default paid on import",
+        date: t.paidDate || new Date().toISOString().slice(0, 10),
+        notes: "Paid on import",
       });
     }
 

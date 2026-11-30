@@ -17,6 +17,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Pencil, Trash2, Plus, Wallet, X, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { ImportLedgerDialog } from "@/components/import-ledger-dialog";
@@ -77,6 +78,8 @@ function TripsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [paymentsFor, setPaymentsFor] = useState<Trip | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [markPaidModal, setMarkPaidModal] = useState<{ tripIds: string[]; paidDate: string } | null>(null);
 
   async function load() {
     setLoading(true);
@@ -103,6 +106,15 @@ function TripsPage() {
     return m;
   }, [payments]);
 
+  const paidDateByTrip = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of payments) {
+      const prev = m.get(p.trip_id);
+      if (!prev || p.date > prev) m.set(p.trip_id, p.date);
+    }
+    return m;
+  }, [payments]);
+
   const legsByTrip = useMemo(() => {
     const m = new Map<string, Leg[]>();
     for (const l of legs) {
@@ -122,32 +134,69 @@ function TripsPage() {
   }
 
   async function togglePaidStatus(t: Trip) {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
     const received = paidByTrip.get(t.id) ?? 0;
     const isCurrentlyPaid =
       t.payment_status === "paid" || (Number(t.freight_income) > 0 && received >= Number(t.freight_income));
 
     if (isCurrentlyPaid) {
-      // Mark this trip alone as Unpaid (pending)
       await supabase.from("trip_payments").delete().eq("trip_id", t.id);
       await supabase.from("trips").update({ payment_status: "pending" }).eq("id", t.id);
       toast.success(`Trip #${t.trip_number} marked Unpaid (pending)`);
+      load();
     } else {
-      // Mark as Paid
+      setMarkPaidModal({
+        tripIds: [t.id],
+        paidDate: new Date().toISOString().slice(0, 10),
+      });
+    }
+  }
+
+  async function confirmMarkPaid() {
+    if (!markPaidModal) return;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { tripIds, paidDate } = markPaidModal;
+    for (const id of tripIds) {
+      const t = trips.find((x) => x.id === id);
+      if (!t) continue;
+      const received = paidByTrip.get(id) ?? 0;
       const remaining = Math.max(0, Number(t.freight_income) - received);
       if (remaining > 0) {
         await supabase.from("trip_payments").insert({
           user_id: user.id,
-          trip_id: t.id,
+          trip_id: id,
           amount: remaining,
-          date: t.date || new Date().toISOString().slice(0, 10),
+          date: paidDate || new Date().toISOString().slice(0, 10),
           notes: "Marked paid",
         });
       }
-      await supabase.from("trips").update({ payment_status: "paid" }).eq("id", t.id);
-      toast.success(`Trip #${t.trip_number} marked Paid`);
+      await supabase.from("trips").update({ payment_status: "paid" }).eq("id", id);
     }
+    toast.success(`Marked ${tripIds.length} trip${tripIds.length > 1 ? "s" : ""} Paid`);
+    setMarkPaidModal(null);
+    setSelected(new Set());
+    load();
+  }
+
+  async function bulkMarkUnpaid() {
+    if (selected.size === 0) return;
+    for (const id of selected) {
+      await supabase.from("trip_payments").delete().eq("trip_id", id);
+      await supabase.from("trips").update({ payment_status: "pending" }).eq("id", id);
+    }
+    toast.success(`Marked ${selected.size} trip${selected.size > 1 ? "s" : ""} Unpaid`);
+    setSelected(new Set());
+    load();
+  }
+
+  async function bulkDeleteSelected() {
+    if (selected.size === 0) return;
+    for (const id of selected) {
+      await supabase.from("trips").delete().eq("id", id);
+    }
+    await renumberTrips();
+    toast.success(`Deleted ${selected.size} trip${selected.size > 1 ? "s" : ""}`);
+    setSelected(new Set());
     load();
   }
 
@@ -218,12 +267,61 @@ function TripsPage() {
         </div>
       </div>
 
+      {selected.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-4 py-2.5">
+          <span className="text-sm font-medium">{selected.size} trip{selected.size > 1 ? "s" : ""} selected</span>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setMarkPaidModal({
+                  tripIds: Array.from(selected),
+                  paidDate: new Date().toISOString().slice(0, 10),
+                })
+              }
+            >
+              Mark Selected Paid
+            </Button>
+            <Button size="sm" variant="outline" onClick={bulkMarkUnpaid}>
+              Mark Selected Unpaid
+            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="sm" variant="destructive">Delete Selected</Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete {selected.size} selected trip(s)?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will permanently delete the selected trips and their legs/payments.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={bulkDeleteSelected}>Delete</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+        </div>
+      )}
+
       <div className="border rounded-md overflow-x-auto">
         <Table>
           <TableHeader>
             <TableRow>
+              <TableHead className="w-10">
+                <Checkbox
+                  checked={trips.length > 0 && selected.size === trips.length}
+                  onCheckedChange={(v) => {
+                    if (v === true) setSelected(new Set(trips.map((t) => t.id)));
+                    else setSelected(new Set());
+                  }}
+                />
+              </TableHead>
               <TableHead>#</TableHead>
-              <TableHead>Date</TableHead>
+              <TableHead>Trip Date</TableHead>
               <TableHead>Lorry</TableHead>
               <TableHead>Route (legs)</TableHead>
               <TableHead>Material</TableHead>
@@ -233,22 +331,35 @@ function TripsPage() {
               <TableHead className="text-right">Received</TableHead>
               <TableHead className="text-right">Pending</TableHead>
               <TableHead>Payment</TableHead>
+              <TableHead>Paid Date</TableHead>
 
               <TableHead className="w-32 text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
-              <TableRow><TableCell colSpan={12} className="text-center py-8 text-muted-foreground">Loading…</TableCell></TableRow>
+              <TableRow><TableCell colSpan={14} className="text-center py-8 text-muted-foreground">Loading…</TableCell></TableRow>
             ) : trips.length === 0 ? (
-              <TableRow><TableCell colSpan={12} className="text-center py-8 text-muted-foreground">No trips yet.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={14} className="text-center py-8 text-muted-foreground">No trips yet.</TableCell></TableRow>
             ) : trips.map((t) => {
               const received = paidByTrip.get(t.id) ?? 0;
               const pending = Math.max(0, Number(t.freight_income) - received);
               const isPaid = t.payment_status === "paid" || (Number(t.freight_income) > 0 && pending === 0);
+              const paidDate = paidDateByTrip.get(t.id);
               const tripLegs = legsByTrip.get(t.id) ?? [];
               return (
                 <TableRow key={t.id}>
+                  <TableCell>
+                    <Checkbox
+                      checked={selected.has(t.id)}
+                      onCheckedChange={(v) => {
+                        const next = new Set(selected);
+                        if (v === true) next.add(t.id);
+                        else next.delete(t.id);
+                        setSelected(next);
+                      }}
+                    />
+                  </TableCell>
                   <TableCell className="font-medium">#{t.trip_number}</TableCell>
                   <TableCell>{new Date(t.date).toLocaleDateString()}</TableCell>
                   <TableCell>{lorryLabel(t.lorry_id)}</TableCell>
@@ -274,6 +385,9 @@ function TripsPage() {
                         {isPaid ? "Paid" : "Unpaid"}
                       </Badge>
                     </button>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {isPaid && paidDate ? new Date(paidDate).toLocaleDateString() : "—"}
                   </TableCell>
                   <TableCell className="text-right space-x-1">
                     <Button size="sm" variant="ghost" onClick={() => setPaymentsFor(t)}>
@@ -320,6 +434,31 @@ function TripsPage() {
         onOpenChange={setImportOpen}
         onImported={async () => { await renumberTrips(); load(); }}
       />
+
+      <Dialog open={!!markPaidModal} onOpenChange={(v) => { if (!v) setMarkPaidModal(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Mark as Paid</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="paid-date-input">Paid Date (separate from Trip Date)</Label>
+              <Input
+                id="paid-date-input"
+                type="date"
+                value={markPaidModal?.paidDate || ""}
+                onChange={(e) =>
+                  setMarkPaidModal((m) => (m ? { ...m, paidDate: e.target.value } : null))
+                }
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMarkPaidModal(null)}>Cancel</Button>
+            <Button onClick={confirmMarkPaid}>Confirm Paid</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <PaymentsDialog
         trip={paymentsFor}
@@ -396,6 +535,12 @@ function TripForm({
   }
 
   async function save() {
+    if (trip && date !== trip.date) {
+      const ok = window.confirm(
+        `You changed Trip #${trip.trip_number}'s date from ${trip.date} to ${date}. Are you sure you want to update the trip date?`
+      );
+      if (!ok) return;
+    }
     setSaving(true);
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setSaving(false); return; }

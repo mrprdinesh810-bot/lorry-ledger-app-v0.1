@@ -12,6 +12,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Upload, AlertCircle, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -20,6 +28,7 @@ import {
   parseLedgerCsvText,
   parseLedgerFile,
   type ParsedLedger,
+  type ParsedTrip,
 } from "@/lib/ledger-importer";
 
 type Lorry = { id: string; reg_number: string; nickname: string | null };
@@ -78,6 +87,20 @@ export function ImportLedgerDialog({
     }
   };
 
+  const updateTripAt = (idx: number, patch: Partial<ParsedTrip>) => {
+    if (!parsed) return;
+    const nextTrips = parsed.trips.map((t, i) => (i === idx ? { ...t, ...patch } : t));
+    setParsed({ ...parsed, trips: nextTrips });
+  };
+
+  const setAllPaid = (paid: boolean) => {
+    if (!parsed) return;
+    setParsed({
+      ...parsed,
+      trips: parsed.trips.map((t) => ({ ...t, paid })),
+    });
+  };
+
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -131,14 +154,16 @@ export function ImportLedgerDialog({
     }
   };
 
+  const unpaidCount = parsed ? parsed.trips.filter((t) => !t.paid).length : 0;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Import Lorry Ledger (CSV / Excel)</DialogTitle>
           <DialogDescription>
-            Upload a `.csv` / `.xlsx` Lorry Ledger file or paste the CSV ledger text below to import
-            all trips, freight legs, diesel entries, and expenses.
+            Upload a `.csv` / `.xlsx` Lorry Ledger file or paste CSV text. Review and edit trip
+            dates, Paid/Unpaid status, and Paid dates in the preview before uploading.
           </DialogDescription>
         </DialogHeader>
 
@@ -251,7 +276,14 @@ export function ImportLedgerDialog({
             <div className="grid grid-cols-3 gap-3 text-sm">
               <div className="rounded-md border p-3">
                 <div className="text-muted-foreground text-xs">Trips</div>
-                <div className="text-lg font-semibold">{parsed.trips.length}</div>
+                <div className="text-lg font-semibold">
+                  {parsed.trips.length}{" "}
+                  {unpaidCount > 0 && (
+                    <span className="text-xs font-normal text-amber-600">
+                      ({unpaidCount} unpaid)
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="rounded-md border p-3">
                 <div className="text-muted-foreground text-xs">Total Freight Income</div>
@@ -264,6 +296,95 @@ export function ImportLedgerDialog({
                 <div className="text-lg font-semibold text-red-600">
                   {fmtINR(parsed.totalExpenses)}
                 </div>
+              </div>
+            </div>
+
+            {unpaidCount > 0 && (
+              <div className="flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>
+                  {unpaidCount} trip{unpaidCount > 1 ? "s" : ""} marked as <strong>Unpaid</strong>.
+                  You can toggle each trip below between Paid and Unpaid before uploading.
+                </span>
+              </div>
+            )}
+
+            {/* Editable Trips Preview */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium">Review &amp; Edit Trips Before Upload</span>
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => setAllPaid(true)}>
+                    Mark All Paid
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setAllPaid(false)}>
+                    Mark All Unpaid
+                  </Button>
+                </div>
+              </div>
+
+              <div className="border rounded-md max-h-64 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>#</TableHead>
+                      <TableHead>Trip Date</TableHead>
+                      <TableHead>Route</TableHead>
+                      <TableHead className="text-right">Income</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Paid Date</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {parsed.trips.map((t, idx) => {
+                      const first = t.legs[0]?.from_loc || "";
+                      const last = t.legs[t.legs.length - 1]?.to_loc || "";
+                      const route = [first, last].filter(Boolean).join(" → ") || "—";
+                      return (
+                        <TableRow key={idx}>
+                          <TableCell className="font-medium">#{t.trip_number}</TableCell>
+                          <TableCell>
+                            <Input
+                              type="date"
+                              className="h-8 w-36"
+                              value={t.date}
+                              onChange={(e) => updateTripAt(idx, { date: e.target.value })}
+                            />
+                          </TableCell>
+                          <TableCell className="text-xs">{route}</TableCell>
+                          <TableCell className="text-right text-xs font-medium">
+                            {fmtINR(t.totalIncome)}
+                          </TableCell>
+                          <TableCell>
+                            <button
+                              type="button"
+                              onClick={() => updateTripAt(idx, { paid: !t.paid })}
+                            >
+                              <Badge
+                                variant={t.paid ? "default" : "destructive"}
+                                className="cursor-pointer"
+                              >
+                                {t.paid ? "Paid" : "Unpaid"}
+                              </Badge>
+                            </button>
+                          </TableCell>
+                          <TableCell>
+                            {t.paid ? (
+                              <Input
+                                type="date"
+                                className="h-8 w-36"
+                                value={t.paidDate}
+                                onChange={(e) => updateTripAt(idx, { paidDate: e.target.value })}
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">Pending</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
               </div>
             </div>
 
@@ -293,7 +414,7 @@ export function ImportLedgerDialog({
           </Button>
           {parsed && (
             <Button onClick={handleImport} disabled={importing}>
-              {importing ? "Importing…" : `Import ${parsed.trips.length} Trips & Expenses`}
+              {importing ? "Uploading…" : `Upload ${parsed.trips.length} Trips & Expenses`}
             </Button>
           )}
         </DialogFooter>
