@@ -2,6 +2,7 @@
 
 An offline-first **Windows Desktop Application** for managing lorry transport operations, multi-leg trips, freight income, diesel & trip expenses, vehicle/driver document expiries, and Excel financial reports.
 
+[![CI Build](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/actions/workflows/ci.yml/badge.svg)](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-blue)](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/releases)
 [![Electron](https://img.shields.io/badge/Electron-36-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)

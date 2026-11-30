@@ -1,6 +1,14 @@
 {
   "name": "mr-transport-ledger",
   "version": "1.0.0",
+  "description": "Offline-first Windows desktop ledger app for lorry transport operations, multi-leg trips, expenses, documents, and Excel reports.",
+  "author": "Dinesh <mrprdinesh810@gmail.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1.git"
+  },
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
