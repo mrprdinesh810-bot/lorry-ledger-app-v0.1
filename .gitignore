@@ -19,8 +19,8 @@ desktop.ini
 
 # Environment
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Logs
 *.log
@@ -30,4 +30,6 @@ npm-debug.log*
 tsconfig.tsbuildinfo
 
 # Optional bundled credentials (DO NOT commit real secrets)
-# electron/google-config.json
+electron/google-config.json
+*.pem
+*.key

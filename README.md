@@ -164,7 +164,7 @@ To enable **one-click "Continue with Google"** without users entering credential
 
 1. Enable **Google Drive API** in [Google Cloud Console](https://console.cloud.google.com/)
 2. Create an **OAuth client ID** (Desktop app type)
-3. Add your credentials to `electron/google-config.json`:
+3. Copy `electron/google-config.example.json` to `electron/google-config.json` (gitignored) and add your credentials:
    ```json
    {
      "clientId": "your-client-id.apps.googleusercontent.com",
@@ -188,7 +188,7 @@ MR Transport Ledger
 │   ├── main.cjs                    # Main process — DB, backup, auth, OAuth, auto-updater
 │   ├── preload.cjs                 # Context-isolated IPC bridge
 │   ├── icon.ico                    # App icon
-│   └── google-config.json          # Optional bundled Google OAuth config
+│   └── google-config.example.json  # Template for optional Google OAuth config
 │
 ├── 📂 src/
 │   ├── 📂 components/
