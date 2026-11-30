@@ -11,12 +11,14 @@ import { Button } from "@/components/ui/button";
 import { Download } from "lucide-react";
 
 const UPDATE_SOURCE_KEY = "mr-ledger:update-source";
+export const DEFAULT_UPDATE_SOURCE = "mrprdinesh810-bot/lorry-ledger-app-v0.1";
 
 export function getUpdateSource(): string {
   try {
-    return localStorage.getItem(UPDATE_SOURCE_KEY) ?? "";
+    const saved = localStorage.getItem(UPDATE_SOURCE_KEY);
+    return saved && saved.trim() ? saved : DEFAULT_UPDATE_SOURCE;
   } catch {
-    return "";
+    return DEFAULT_UPDATE_SOURCE;
   }
 }
 
