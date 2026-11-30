@@ -1,8 +1,33 @@
+# Dependencies
 node_modules/
+
+# Build output
 dist/
 electron-release/
 electron-installer/
-*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
 .DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment
 .env
 .env.local
+.env.*.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# TypeScript build cache
+tsconfig.tsbuildinfo
+
+# Optional bundled credentials (DO NOT commit real secrets)
+# electron/google-config.json
