@@ -19,7 +19,7 @@
     "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron": "npm run build && electron .",
     "electron:pack:win": "npm run build && electron-packager . \"MR Transport Ledger\" --platform=win32 --arch=x64 --out=electron-release --overwrite --icon=electron/icon.ico --app-version=1.0.0 --ignore=\"^/src\" --ignore=\"^/public\" --ignore=\"^/electron-release\"",
-    "electron:installer": "npm run build && electron-builder --win nsis"
+    "electron:installer": "npm run build && electron-builder --win nsis --publish never"
   },
   "build": {
     "appId": "com.mrtransport.ledger",
