@@ -122,16 +122,18 @@ export function parseLedgerRows(rows: string[][]): ParsedLedger {
     }
 
     // Trip header: "TRIP #1  •  10-02-25  •  DHARMAPURI → ..."
-    const tripMatch = first.match(/^TRIP\s*#\s*(\d+)\s*[•\-|]\s*([^•\-|]+)/i);
+    const tripMatch = first.match(/^TRIP\s*#\s*(\d+)/i);
     if (tripMatch) {
       if (currentTrip) trips.push(currentTrip);
       const rowText = row.join(" ");
       const isMarkedUnpaid = /\b(unpaid|pending)\b/i.test(rowText);
+      const dateMatch = first.match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})/);
+      const parsedTripDate = dateMatch ? normalizeDate(dateMatch[1]) : new Date().toISOString().slice(0, 10);
       currentTrip = {
         trip_number: parseInt(tripMatch[1], 10),
-        date: normalizeDate(tripMatch[2]),
+        date: parsedTripDate,
         paid: !isMarkedUnpaid,
-        paidDate: new Date().toISOString().slice(0, 10),
+        paidDate: parsedTripDate,
         legs: [],
         expenses: [],
         totalIncome: 0,
@@ -160,9 +162,10 @@ export function parseLedgerRows(rows: string[][]): ParsedLedger {
     }
 
     if (section === "legs" && first) {
-      const amount = parseAmount(row[4] ?? row[row.length - 1]);
+      const amount = parseAmount(row[4] || row[row.length - 1]);
+      const legDate = normalizeDate(first);
       const leg: ParsedLeg = {
-        date: normalizeDate(first),
+        date: legDate,
         from_loc: row[1] || "",
         to_loc: row[2] || "",
         material: row[3] && !/^freight$/i.test(row[3]) ? row[3] : "",
@@ -170,9 +173,11 @@ export function parseLedgerRows(rows: string[][]): ParsedLedger {
       };
       currentTrip.legs.push(leg);
       currentTrip.totalIncome += amount;
+      // Default paidDate to the latest leg date (still editable in preview)
+      if (legDate) currentTrip.paidDate = legDate;
     } else if (section === "expenses" && first) {
       const catRaw = row[1] || "Other";
-      const amount = parseAmount(row[4] ?? row[row.length - 1]);
+      const amount = parseAmount(row[4] || row[row.length - 1]);
       const diesel = parseDiesel(catRaw);
       const category = diesel ? "Diesel" : catRaw;
       categorySet.add(category);
