@@ -1,0 +1,8 @@
+node_modules/
+dist/
+electron-release/
+electron-installer/
+*.log
+.DS_Store
+.env
+.env.local

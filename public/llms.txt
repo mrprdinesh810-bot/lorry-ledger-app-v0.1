@@ -1,0 +1,3 @@
+# MR Transport Ledger
+
+> A private desktop-first transport ledger application for lorry owners to manage trips, expenses, vehicle documents, and drivers. Generates Excel reports and tracks document expiry reminders.
