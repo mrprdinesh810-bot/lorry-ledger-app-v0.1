@@ -8,7 +8,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Download } from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 
 const UPDATE_SOURCE_KEY = "mr-ledger:update-source";
 export const DEFAULT_UPDATE_SOURCE = "mrprdinesh810-bot/lorry-ledger-app-v0.1";
@@ -70,9 +71,31 @@ export async function checkAppUpdate(sourceOverride?: string): Promise<UpdateInf
 export function UpdateChecker() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [open, setOpen] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [downloaded, setDownloaded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    const api = (window as any).electronAPI;
+
+    const unsub = api?.onUpdateEvent?.((ev: any) => {
+      if (ev?.type === "progress") {
+        setProgress(ev.percent ?? 0);
+      } else if (ev?.type === "downloaded") {
+        setDownloading(false);
+        setDownloaded(true);
+        setProgress(100);
+        toast.success("Update downloaded! Click Restart & Install.");
+      } else if (ev?.type === "error") {
+        setDownloading(false);
+        if (update?.downloadUrl && api?.openExternal) {
+          api.openExternal(update.downloadUrl);
+        } else {
+          toast.error(ev?.message || "Auto-update failed");
+        }
+      }
+    });
 
     const runCheck = async () => {
       if (!navigator.onLine) return;
@@ -92,19 +115,41 @@ export function UpdateChecker() {
     return () => {
       cancelled = true;
       window.removeEventListener("online", runCheck);
+      if (typeof unsub === "function") unsub();
     };
-  }, []);
+  }, [update?.downloadUrl]);
 
   if (!update) return null;
 
-  const handleDownload = () => {
+  const handleUpdateNow = async () => {
     const api = (window as any).electronAPI;
-    if (update.downloadUrl && api?.openExternal) {
-      api.openExternal(update.downloadUrl);
+    if (api?.startAutoUpdate) {
+      setDownloading(true);
+      setProgress(0);
+      try {
+        const res = await api.startAutoUpdate();
+        if (res?.fallback) {
+          setDownloading(false);
+          if (update.downloadUrl && api?.openExternal) {
+            api.openExternal(update.downloadUrl);
+          }
+          setOpen(false);
+        }
+      } catch {
+        setDownloading(false);
+        if (update.downloadUrl && api?.openExternal) {
+          api.openExternal(update.downloadUrl);
+        }
+      }
     } else if (update.downloadUrl) {
       window.open(update.downloadUrl, "_blank");
+      setOpen(false);
     }
-    setOpen(false);
+  };
+
+  const handleInstall = () => {
+    const api = (window as any).electronAPI;
+    api?.installAutoUpdate?.();
   };
 
   return (
@@ -113,7 +158,7 @@ export function UpdateChecker() {
         <DialogHeader>
           <DialogTitle>New App Update Available (v{update.latestVersion})</DialogTitle>
           <DialogDescription>
-            You are currently running v{update.currentVersion}. A newer version is available.
+            You are currently running v{update.currentVersion}. A newer version is ready.
           </DialogDescription>
         </DialogHeader>
         {update.notes && (
@@ -121,14 +166,33 @@ export function UpdateChecker() {
             {update.notes}
           </div>
         )}
+        {downloading && (
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-xs text-muted-foreground">
+              <span>Downloading update…</span>
+              <span>{progress}%</span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+          </div>
+        )}
         <DialogFooter>
-          <Button variant="ghost" onClick={() => setOpen(false)}>
+          <Button variant="ghost" onClick={() => setOpen(false)} disabled={downloading}>
             Later
           </Button>
-          {update.downloadUrl && (
-            <Button onClick={handleDownload}>
+          {downloaded ? (
+            <Button onClick={handleInstall}>
+              <RefreshCw className="h-4 w-4 mr-2" />
+              Restart &amp; Install Now
+            </Button>
+          ) : (
+            <Button onClick={handleUpdateNow} disabled={downloading}>
               <Download className="h-4 w-4 mr-2" />
-              Download Update
+              {downloading ? `Downloading ${progress}%…` : "Update Now"}
             </Button>
           )}
         </DialogFooter>

@@ -35,3 +35,4 @@ jobs:
           files: |
             electron-installer/*.exe
             electron-installer/*.blockmap
+            electron-installer/latest.yml

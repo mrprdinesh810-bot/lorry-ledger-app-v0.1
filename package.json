@@ -27,6 +27,13 @@
     "directories": {
       "output": "electron-installer"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "mrprdinesh810-bot",
+        "repo": "lorry-ledger-app-v0.1"
+      }
+    ],
     "files": [
       "dist/**/*",
       "electron/**/*"
@@ -60,6 +67,7 @@
     "@tanstack/react-router": "^1.121.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

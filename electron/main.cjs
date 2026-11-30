@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require("electron");
+const { autoUpdater } = require("electron-updater");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -29,6 +30,8 @@ function getDbPath() {
   return path.join(app.getPath("userData"), DB_FILE_NAME);
 }
 
+let mainWindow = null;
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1400,
@@ -44,6 +47,11 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
   });
 
   if (process.env.ELECTRON_DEV === "1") {
@@ -417,6 +425,41 @@ ipcMain.handle("app:check-update", async (_event, { sourceUrl }) => {
     downloadUrl,
     notes,
   };
+});
+
+// --- Electron Auto-Updater (1-click in-app download & install) ---
+autoUpdater.autoDownload = false;
+autoUpdater.autoInstallOnAppQuit = true;
+
+function sendUpdateEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("app:update-event", payload);
+  }
+}
+
+autoUpdater.on("download-progress", (p) => {
+  sendUpdateEvent({ type: "progress", percent: Math.round(p.percent || 0) });
+});
+
+autoUpdater.on("update-downloaded", (info) => {
+  sendUpdateEvent({ type: "downloaded", version: info?.version || "" });
+});
+
+autoUpdater.on("error", (err) => {
+  sendUpdateEvent({ type: "error", message: err?.message || "Auto-update error" });
+});
+
+ipcMain.handle("app:start-auto-update", async () => {
+  if (!app.isPackaged) {
+    return { fallback: true, reason: "Auto-update requires installed app." };
+  }
+  await autoUpdater.checkForUpdates();
+  await autoUpdater.downloadUpdate();
+  return { ok: true };
+});
+
+ipcMain.handle("app:install-auto-update", () => {
+  autoUpdater.quitAndInstall(false, true);
 });
 
 app.whenReady().then(createWindow);

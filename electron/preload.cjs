@@ -26,5 +26,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getAppVersion: () => ipcRenderer.invoke("app:get-version"),
   checkForUpdates: (sourceUrl) =>
     ipcRenderer.invoke("app:check-update", { sourceUrl }),
+  startAutoUpdate: () => ipcRenderer.invoke("app:start-auto-update"),
+  installAutoUpdate: () => ipcRenderer.invoke("app:install-auto-update"),
+  onUpdateEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("app:update-event", handler);
+    return () => ipcRenderer.removeListener("app:update-event", handler);
+  },
   openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
 });
