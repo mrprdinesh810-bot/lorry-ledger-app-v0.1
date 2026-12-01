@@ -2,7 +2,7 @@ name: CI Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, plan_mobile_app]
   pull_request:
     branches: [main]
 
@@ -22,5 +22,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck & build
-        run: npm run build
+      - name: Run unit tests
+        run: npm test
+
+      - name: Typecheck, build & sync Android
+        run: npm run mobile:sync

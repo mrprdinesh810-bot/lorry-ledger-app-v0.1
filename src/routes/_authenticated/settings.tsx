@@ -40,6 +40,10 @@ import {
   Lock,
   Fingerprint,
   FolderOpen,
+  Bell,
+  Shield,
+  Sun,
+  Info,
 } from "lucide-react";
 import {
   checkAppUpdate,
@@ -48,10 +52,24 @@ import {
 } from "@/components/update-checker";
 import {
   getSecuritySettings,
+  hydrateSecuritySettings,
   saveSecuritySettings,
-  hashPassword,
+  setupAppPassword,
+  verifyPassword,
+  type AutoLockMinutes,
   type SecuritySettings,
 } from "@/lib/security";
+import { decryptBackupJson, encryptBackupJson, isEncryptedBackup } from "@/lib/backup-crypto";
+import { applyTheme, getSavedTheme, type ThemeMode } from "@/lib/theme";
+import {
+  DEFAULT_REMINDER_SETTINGS,
+  getReminderSettings,
+  saveReminderSettings,
+  syncReminders,
+  type ReminderSettings,
+} from "@/lib/reminders";
+import { todayISO } from "@/lib/date";
+import { getPlatform } from "@/platform";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   component: SettingsPage,
@@ -99,8 +117,21 @@ function SettingsPage() {
 
   const [security, setSecurity] = useState<SecuritySettings>(getSecuritySettings);
   const [newAppPwd, setNewAppPwd] = useState("");
+  const [shownRecoveryCode, setShownRecoveryCode] = useState("");
   const [helloAvailable, setHelloAvailable] = useState(false);
 
+  const [theme, setTheme] = useState<ThemeMode>(getSavedTheme);
+  const [reminders, setReminders] = useState<ReminderSettings>(DEFAULT_REMINDER_SETTINGS);
+
+  const [backupPwd, setBackupPwd] = useState("");
+  const [backupDialogOpen, setBackupDialogOpen] = useState(false);
+  const [restoreDecryptOpen, setRestoreDecryptOpen] = useState(false);
+  const [pendingRestoreRaw, setPendingRestoreRaw] = useState<any>(null);
+  const [restorePwd, setRestorePwd] = useState("");
+  const [restoreAppPwd, setRestoreAppPwd] = useState("");
+
+  const platform = getPlatform();
+  const isAndroid = platform.type === "android";
   const electronAPI =
     typeof window !== "undefined" ? (window as any).electronAPI : undefined;
 
@@ -112,18 +143,21 @@ function SettingsPage() {
         .eq("id", "local-user")
         .maybeSingle();
       setFullName(data?.full_name ?? "MR Transport");
-      if (electronAPI?.getAppVersion) {
-        const v = await electronAPI.getAppVersion();
-        if (v) setAppVersion(v);
-      }
+      const [sec, rem, ver, bioAvail] = await Promise.all([
+        hydrateSecuritySettings(),
+        getReminderSettings(),
+        platform.updates.getAppVersion(),
+        platform.biometrics.isAvailable(),
+      ]);
+      setSecurity(sec);
+      setReminders(rem);
+      if (ver) setAppVersion(ver);
+      setHelloAvailable(bioAvail);
+
       if (electronAPI?.googleDriveHasConfig) {
         const bundled = await electronAPI.googleDriveHasConfig();
         setHasBundledGoogle(Boolean(bundled));
         if (!bundled && !gdrive.clientId) setShowOAuthSetup(true);
-      }
-      if (electronAPI?.checkWindowsHello) {
-        const hello = await electronAPI.checkWindowsHello();
-        setHelloAvailable(Boolean(hello?.available));
       }
     })();
   }, []);
@@ -142,48 +176,83 @@ function SettingsPage() {
   const handleLocalExport = async () => {
     try {
       const json = await exportDatabaseJson();
-      if (electronAPI?.exportBackup) {
-        const res = await electronAPI.exportBackup(json);
-        if (!res?.canceled) toast.success("Backup saved successfully");
-      } else {
-        const blob = new Blob([json], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `mr-transport-backup-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        toast.success("Backup downloaded");
-      }
+      const res = await platform.files.exportJsonBackup(
+        json,
+        `mr-transport-backup-${todayISO()}.json`
+      );
+      if (!res?.canceled) toast.success("Backup saved successfully");
     } catch (err: any) {
       toast.error(err?.message || "Export failed");
     }
   };
 
-  const handleLocalImport = async () => {
+  const handleProtectedExport = async () => {
+    if (backupPwd.length < 8) {
+      toast.error("Backup password must be at least 8 characters.");
+      return;
+    }
     try {
-      if (electronAPI?.importBackup) {
-        const res = await electronAPI.importBackup();
-        if (res?.canceled) return;
-        await importDatabaseJson(res.data);
-        toast.success("Backup restored! Reloading data…");
-        setTimeout(() => window.location.reload(), 600);
-      } else {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json,application/json";
-        input.onchange = async () => {
-          const file = input.files?.[0];
-          if (!file) return;
-          const text = await file.text();
-          await importDatabaseJson(JSON.parse(text));
-          toast.success("Backup restored! Reloading data…");
-          setTimeout(() => window.location.reload(), 600);
-        };
-        input.click();
+      const json = await exportDatabaseJson();
+      const encrypted = await encryptBackupJson(json, backupPwd);
+      const res = await platform.files.exportJsonBackup(
+        encrypted,
+        `mr-transport-backup-${todayISO()}.mrledger`
+      );
+      if (!res?.canceled) {
+        toast.success("Protected backup exported");
+        setBackupDialogOpen(false);
+        setBackupPwd("");
       }
     } catch (err: any) {
+      toast.error(err?.message || "Protected export failed");
+    }
+  };
+
+  const handleLocalImport = async () => {
+    try {
+      const res = await platform.files.importJsonBackup();
+      if (res?.canceled || !res?.text) return;
+      const parsed = JSON.parse(res.text);
+      if (isEncryptedBackup(parsed) || security.lockEnabled) {
+        setPendingRestoreRaw(parsed);
+        setRestorePwd("");
+        setRestoreAppPwd("");
+        setRestoreDecryptOpen(true);
+        return;
+      }
+      await importDatabaseJson(parsed);
+      toast.success("Backup restored! Reloading data…");
+      setTimeout(() => window.location.reload(), 600);
+    } catch (err: any) {
       toast.error(err?.message || "Invalid backup file");
+    }
+  };
+
+  const confirmRestoreBackup = async () => {
+    if (!pendingRestoreRaw) return;
+    try {
+      if (security.lockEnabled) {
+        const ok = await verifyPassword(restoreAppPwd, security.passwordHash);
+        if (!ok) {
+          toast.error("Incorrect app password.");
+          return;
+        }
+      }
+      let dataToImport = pendingRestoreRaw;
+      if (isEncryptedBackup(pendingRestoreRaw)) {
+        if (!restorePwd) {
+          toast.error("Enter the backup password.");
+          return;
+        }
+        dataToImport = await decryptBackupJson(pendingRestoreRaw, restorePwd);
+      }
+      await importDatabaseJson(dataToImport);
+      setRestoreDecryptOpen(false);
+      setPendingRestoreRaw(null);
+      toast.success("Backup restored! Reloading data…");
+      setTimeout(() => window.location.reload(), 600);
+    } catch (err: any) {
+      toast.error(err?.message || "Restore failed");
     }
   };
 
@@ -295,51 +364,50 @@ function SettingsPage() {
   };
 
   const saveAppPassword = async () => {
-    if (newAppPwd.length < 4) {
-      toast.error("Password must be at least 4 characters.");
+    if (newAppPwd.length < 6) {
+      toast.error("Password must be at least 6 characters.");
       return;
     }
-    const passwordHash = await hashPassword(newAppPwd);
-    const next: SecuritySettings = {
-      ...security,
-      lockEnabled: true,
-      passwordHash,
-    };
+    const { settings: next, recoveryCode } = await setupAppPassword(newAppPwd);
     setSecurity(next);
-    saveSecuritySettings(next);
     setNewAppPwd("");
-    toast.success("App password lock enabled.");
+    setShownRecoveryCode(recoveryCode);
+    toast.success("App password lock enabled. Save your recovery code!");
   };
 
-  const disableAppLock = () => {
+  const disableAppLock = async () => {
     const next: SecuritySettings = {
       ...security,
       lockEnabled: false,
       passwordHash: "",
+      recoveryCodeHash: "",
       windowsHelloEnabled: false,
+      failedAttempts: 0,
+      lockoutUntil: 0,
     };
     setSecurity(next);
-    saveSecuritySettings(next);
+    setShownRecoveryCode("");
+    await saveSecuritySettings(next);
     toast.success("App lock disabled.");
   };
 
-  const toggleWindowsHello = (enabled: boolean) => {
+  const toggleWindowsHello = async (enabled: boolean) => {
     if (enabled && !security.lockEnabled) {
       toast.error("Set an App Password first (used as fallback).");
       return;
     }
     const next: SecuritySettings = { ...security, windowsHelloEnabled: enabled };
     setSecurity(next);
-    saveSecuritySettings(next);
-    toast.success(enabled ? "Fingerprint / Windows Hello unlock enabled." : "Fingerprint unlock disabled.");
+    await saveSecuritySettings(next);
+    toast.success(enabled ? "Biometric unlock enabled." : "Biometric unlock disabled.");
   };
 
   const chooseBackupFolder = async () => {
-    if (!electronAPI?.chooseBackupFolder) {
-      toast.error("Folder selection is available in the Windows Desktop app.");
+    if (!platform.files.chooseBackupFolder) {
+      toast.error("Folder selection is not available on this device.");
       return;
     }
-    const res = await electronAPI.chooseBackupFolder();
+    const res = await platform.files.chooseBackupFolder();
     if (res?.canceled || !res?.folderPath) return;
     const next: SecuritySettings = {
       ...security,
@@ -347,9 +415,13 @@ function SettingsPage() {
       autoBackupToFolder: true,
     };
     setSecurity(next);
-    saveSecuritySettings(next);
+    await saveSecuritySettings(next);
     const json = await exportDatabaseJson();
-    await electronAPI.writeBackupToFolder(res.folderPath, json);
+    await platform.files.writeBackupToFolder?.(
+      res.folderPath,
+      "mr-transport-ledger-backup.json",
+      json
+    );
     toast.success(`Auto-backup enabled to ${res.folderPath}`);
   };
 
@@ -360,7 +432,7 @@ function SettingsPage() {
     }
     const next: SecuritySettings = { ...security, autoBackupToFolder: enabled };
     setSecurity(next);
-    saveSecuritySettings(next);
+    await saveSecuritySettings(next);
   };
 
   const handleCheckUpdate = async () => {
@@ -394,13 +466,43 @@ function SettingsPage() {
   };
 
   return (
-    <div className="p-6 max-w-3xl mx-auto space-y-6">
+    <div className="p-4 md:p-6 max-w-3xl mx-auto space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">Settings</h1>
+        <h1 className="text-xl md:text-2xl font-semibold">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Manage your offline ledger profile, local backups, and Google Drive sync.
+          {isAndroid
+            ? "Manage your offline ledger, security, reminders, and encrypted backups."
+            : "Manage your offline ledger profile, security, notifications, backups, and Google Drive sync."}
         </p>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Sun className="h-5 w-5" />
+            Appearance
+          </CardTitle>
+          <CardDescription>Choose Light, Dark, or follow your device theme.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-wrap gap-2">
+            {(["system", "light", "dark"] as ThemeMode[]).map((mode) => (
+              <Button
+                key={mode}
+                type="button"
+                variant={theme === mode ? "default" : "outline"}
+                className="min-h-11 capitalize"
+                onClick={() => {
+                  setTheme(mode);
+                  applyTheme(mode);
+                }}
+              >
+                {mode === "system" ? "Same as device" : mode}
+              </Button>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
@@ -432,8 +534,7 @@ function SettingsPage() {
             Security &amp; App Lock
           </CardTitle>
           <CardDescription>
-            Protect your ledger on this PC with a password (default) and optional Windows Hello
-            fingerprint unlock.
+            Protect your ledger with a PBKDF2 password (min 6 characters), recovery code, and optional biometric unlock.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -441,34 +542,45 @@ function SettingsPage() {
             <Label htmlFor="appPwd">
               {security.lockEnabled ? "Change App Password" : "Set App Password"}
             </Label>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Input
                 id="appPwd"
                 type="password"
                 value={newAppPwd}
                 onChange={(e) => setNewAppPwd(e.target.value)}
-                placeholder="Enter at least 4 characters"
+                placeholder="Enter at least 6 characters"
+                className="flex-1 min-w-[180px]"
               />
-              <Button onClick={saveAppPassword}>
+              <Button className="min-h-10" onClick={saveAppPassword}>
                 {security.lockEnabled ? "Update Password" : "Enable Lock"}
               </Button>
               {security.lockEnabled && (
-                <Button variant="ghost" onClick={disableAppLock}>
+                <Button variant="ghost" className="min-h-10" onClick={disableAppLock}>
                   Disable
                 </Button>
               )}
             </div>
           </div>
 
+          {shownRecoveryCode && (
+            <div className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 space-y-1">
+              <div className="text-xs font-medium">Save your Recovery Code (shown once)</div>
+              <div className="font-mono text-base font-semibold tracking-wider">{shownRecoveryCode}</div>
+              <div className="text-xs text-muted-foreground">
+                Use this code on the lock screen if you ever forget your app password.
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between rounded-md border p-3">
             <div className="flex items-center gap-2.5">
               <Fingerprint className="h-5 w-5 text-muted-foreground" />
               <div>
-                <div className="text-sm font-medium">Fingerprint / Windows Hello Unlock</div>
+                <div className="text-sm font-medium">Biometric Unlock (Fingerprint / Face)</div>
                 <div className="text-xs text-muted-foreground">
                   {helloAvailable
-                    ? "Windows Hello is available on this PC."
-                    : "Requires Windows Hello (Fingerprint/PIN) configured in Windows Settings."}
+                    ? "Biometric verification is available on this device."
+                    : "Configure biometrics in device Settings first."}
                 </div>
               </div>
             </div>
@@ -478,6 +590,52 @@ function SettingsPage() {
               disabled={!helloAvailable && !security.windowsHelloEnabled}
             />
           </div>
+
+          {security.lockEnabled && (
+            <div className="flex items-center justify-between rounded-md border p-3 gap-3">
+              <div>
+                <div className="text-sm font-medium">Auto-Lock After Leaving App</div>
+                <div className="text-xs text-muted-foreground">Lock automatically when backgrounded.</div>
+              </div>
+              <div className="flex gap-1.5">
+                {([0, 1, 5] as AutoLockMinutes[]).map((mins) => (
+                  <Button
+                    key={mins}
+                    type="button"
+                    size="sm"
+                    variant={security.autoLockMinutes === mins ? "default" : "outline"}
+                    onClick={async () => {
+                      const next = { ...security, autoLockMinutes: mins };
+                      setSecurity(next);
+                      await saveSecuritySettings(next);
+                    }}
+                  >
+                    {mins === 0 ? "Now" : `${mins}m`}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {isAndroid && (
+            <div className="flex items-center justify-between rounded-md border p-3 gap-3">
+              <div className="flex items-center gap-2.5">
+                <Shield className="h-5 w-5 text-muted-foreground" />
+                <div>
+                  <div className="text-sm font-medium">Hide Recents Preview &amp; Block Screenshots</div>
+                  <div className="text-xs text-muted-foreground">Prevents screenshots and blurs app switcher preview.</div>
+                </div>
+              </div>
+              <Switch
+                checked={security.hideRecentsAndScreenshots}
+                onCheckedChange={async (checked) => {
+                  const next = { ...security, hideRecentsAndScreenshots: checked };
+                  setSecurity(next);
+                  await saveSecuritySettings(next);
+                }}
+              />
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -513,11 +671,15 @@ function SettingsPage() {
           </div>
 
           <div className="flex flex-wrap gap-3">
-            <Button variant="outline" onClick={handleLocalExport}>
-              <Download className="h-4 w-4 mr-2" />
-              Export Backup (.json)
+            <Button variant="outline" className="min-h-11" onClick={() => setBackupDialogOpen(true)}>
+              <Lock className="h-4 w-4 mr-2" />
+              Protected Backup (.mrledger)
             </Button>
-            <Button variant="outline" onClick={handleLocalImport}>
+            <Button variant="outline" className="min-h-11" onClick={handleLocalExport}>
+              <Download className="h-4 w-4 mr-2" />
+              Export Plain JSON
+            </Button>
+            <Button variant="outline" className="min-h-11" onClick={handleLocalImport}>
               <Upload className="h-4 w-4 mr-2" />
               Restore from File
             </Button>
@@ -525,6 +687,78 @@ function SettingsPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Bell className="h-5 w-5" />
+            Notifications &amp; Reminders
+          </CardTitle>
+          <CardDescription>
+            Receive alerts for expiring lorry documents, driver licences, and weekly backups.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center justify-between rounded-md border p-3">
+            <div>
+              <div className="text-sm font-medium">Enable Expiry &amp; Backup Reminders</div>
+              <div className="text-xs text-muted-foreground">
+                {isAndroid ? "Scheduled locally on this phone." : "Shows Windows desktop notifications when opened."}
+              </div>
+            </div>
+            <Switch
+              checked={reminders.enabled}
+              onCheckedChange={async (checked) => {
+                const next = { ...reminders, enabled: checked };
+                setReminders(next);
+                await saveReminderSettings(next);
+                await syncReminders();
+              }}
+            />
+          </div>
+          {reminders.enabled && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+              <div>
+                <div className="text-sm font-medium">Notify Days Before Expiry</div>
+                <div className="text-xs text-muted-foreground">Also reminds at 7 days &amp; expiry day.</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  min={1}
+                  max={90}
+                  className="w-20"
+                  value={reminders.docExpiryDaysBefore}
+                  onChange={async (e) => {
+                    const days = Math.max(1, Math.min(90, Number(e.target.value) || 30));
+                    const next = { ...reminders, docExpiryDaysBefore: days };
+                    setReminders(next);
+                    await saveReminderSettings(next);
+                    await syncReminders();
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    const ok = await platform.notifications.requestPermission();
+                    if (!ok) return toast.error("Notification permission denied.");
+                    await platform.notifications.showNow(
+                      "MR Transport Ledger",
+                      "Notifications are working!"
+                    );
+                    toast.success("Test notification sent");
+                  }}
+                >
+                  Test
+                </Button>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {!isAndroid && (
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -619,6 +853,7 @@ function SettingsPage() {
           )}
         </CardContent>
       </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -627,14 +862,13 @@ function SettingsPage() {
             App Updates (Online)
           </CardTitle>
           <CardDescription>
-            Current version: <strong>v{appVersion}</strong>. When connected to the internet, the
-            app automatically checks for updates and shows a popup if a newer version is published.
+            Current version: <strong>v{appVersion}</strong>. Checks GitHub Releases when online.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="updateSource">GitHub Repo (owner/repo) or version.json URL</Label>
-            <div className="flex gap-2">
+          {!isAndroid && (
+            <div className="space-y-1.5">
+              <Label htmlFor="updateSource">GitHub Repo (owner/repo) or version.json URL</Label>
               <Input
                 id="updateSource"
                 value={updateSourceInput}
@@ -642,16 +876,108 @@ function SettingsPage() {
                   setUpdateSourceInput(e.target.value);
                   setUpdateSource(e.target.value);
                 }}
-                placeholder="e.g. yourname/mr-transport-ledger"
+                placeholder="e.g. mrprdinesh810-bot/lorry-ledger-app-v0.1"
               />
-              <Button variant="outline" onClick={handleCheckUpdate} disabled={checkingUpdate}>
-                <RefreshCw className="h-4 w-4 mr-2" />
-                {checkingUpdate ? "Checking…" : "Check Now"}
-              </Button>
             </div>
-          </div>
+          )}
+          <Button variant="outline" className="min-h-11" onClick={handleCheckUpdate} disabled={checkingUpdate}>
+            <RefreshCw className="h-4 w-4 mr-2" />
+            {checkingUpdate ? "Checking…" : "Check for Updates Now"}
+          </Button>
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Info className="h-5 w-5" />
+            About &amp; Open-Source Licences
+          </CardTitle>
+          <CardDescription>MR Transport Ledger v{appVersion} — Offline-first ledger</CardDescription>
+        </CardHeader>
+        <CardContent className="text-xs text-muted-foreground space-y-2">
+          <p>
+            <strong>Data &amp; Security Limits:</strong> Uninstalling the app removes local device data.
+            Forgotten protected-backup passwords cannot be recovered. Exported Excel (.xlsx) files are
+            not encrypted. Rooted/unlocked devices provide weaker OS isolation.
+          </p>
+          <p>
+            <strong>Open-Source Components:</strong> React (MIT), TanStack Router (MIT), Tailwind CSS
+            (MIT), Radix UI (MIT), Capacitor (MIT), @capacitor-community/sqlite &amp; SQLCipher
+            (MIT / BSD), xlsx-js-style (Apache-2.0), Inter Font (OFL-1.1).
+          </p>
+        </CardContent>
+      </Card>
+
+      <AlertDialog open={backupDialogOpen} onOpenChange={setBackupDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Create Protected Backup</AlertDialogTitle>
+            <AlertDialogDescription>
+              Encrypts your ledger with AES-GCM. Remember this password — it cannot be recovered if lost.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="enc-bak-pwd">Backup Password (min 8 characters)</Label>
+            <Input
+              id="enc-bak-pwd"
+              type="password"
+              value={backupPwd}
+              onChange={(e) => setBackupPwd(e.target.value)}
+              placeholder="At least 8 characters"
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={(e) => { e.preventDefault(); handleProtectedExport(); }}>
+              Export Encrypted
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={restoreDecryptOpen} onOpenChange={setRestoreDecryptOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Confirm Backup Restore</AlertDialogTitle>
+            <AlertDialogDescription>
+              This replaces your current ledger data after validating the backup file.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-3 py-2">
+            {isEncryptedBackup(pendingRestoreRaw) && (
+              <div className="space-y-1.5">
+                <Label htmlFor="dec-bak-pwd">Backup Password</Label>
+                <Input
+                  id="dec-bak-pwd"
+                  type="password"
+                  value={restorePwd}
+                  onChange={(e) => setRestorePwd(e.target.value)}
+                  placeholder="Enter backup password"
+                />
+              </div>
+            )}
+            {security.lockEnabled && (
+              <div className="space-y-1.5">
+                <Label htmlFor="rest-app-pwd">App Password</Label>
+                <Input
+                  id="rest-app-pwd"
+                  type="password"
+                  value={restoreAppPwd}
+                  onChange={(e) => setRestoreAppPwd(e.target.value)}
+                  placeholder="Enter app password"
+                />
+              </div>
+            )}
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={(e) => { e.preventDefault(); confirmRestoreBackup(); }}>
+              Restore Backup
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={restorePromptOpen} onOpenChange={setRestorePromptOpen}>
         <AlertDialogContent>

@@ -1,4 +1,5 @@
-const STORAGE_KEY = "mr-transport-ledger:db:v1";
+import { getPlatform } from "@/platform";
+
 const LOCAL_USER_ID = "local-user";
 
 export type TableName =
@@ -71,8 +72,13 @@ function createEmptyDb(): LocalDatabase {
 let memoryDb: LocalDatabase | null = null;
 let initPromise: Promise<LocalDatabase> | null = null;
 
-function getElectronAPI(): any {
-  return typeof window !== "undefined" ? (window as any).electronAPI : undefined;
+export function resetMemoryDbForTesting() {
+  memoryDb = null;
+  initPromise = null;
+}
+
+function cloneDb(db: LocalDatabase): LocalDatabase {
+  return JSON.parse(JSON.stringify(db));
 }
 
 async function loadDb(): Promise<LocalDatabase> {
@@ -80,27 +86,18 @@ async function loadDb(): Promise<LocalDatabase> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    const api = getElectronAPI();
-    let loaded: LocalDatabase | null = null;
+    const platform = getPlatform();
+    const loadedRaw = await platform.storage.readDb();
 
-    if (api?.dbRead) {
-      loaded = await api.dbRead();
-    }
-
-    if (!loaded && typeof localStorage !== "undefined") {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) loaded = JSON.parse(raw);
-      } catch {
-        // ignore corrupt localStorage
-      }
-    }
-
-    if (!loaded || !loaded.tables) {
+    let loaded: LocalDatabase;
+    if (loadedRaw === null) {
       loaded = createEmptyDb();
-      await persistDb(loaded);
+      await platform.storage.writeDb(loaded);
     } else {
-      // Ensure all table keys exist
+      if (!loadedRaw || typeof loadedRaw !== "object" || !("tables" in loadedRaw)) {
+        throw new Error("Stored database is corrupted or has an invalid format.");
+      }
+      loaded = loadedRaw as LocalDatabase;
       const empty = createEmptyDb();
       for (const k of Object.keys(empty.tables) as TableName[]) {
         if (!Array.isArray(loaded.tables[k])) {
@@ -111,42 +108,46 @@ async function loadDb(): Promise<LocalDatabase> {
 
     memoryDb = loaded;
     return loaded;
-  })();
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
 
   return initPromise;
 }
 
-async function persistDb(db: LocalDatabase): Promise<void> {
+async function persistDb(db: LocalDatabase, rollbackSnapshot: LocalDatabase | null): Promise<void> {
+  const platform = getPlatform();
   db.updated_at = new Date().toISOString();
-  memoryDb = db;
 
-  if (typeof localStorage !== "undefined") {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    } catch {
-      // ignore quota errors
+  try {
+    await platform.storage.writeDb(db);
+    memoryDb = db;
+  } catch (err) {
+    if (rollbackSnapshot) {
+      memoryDb = rollbackSnapshot;
     }
+    throw err;
   }
 
-  const api = getElectronAPI();
-  if (api?.dbWrite) {
-    await api.dbWrite(db);
-  }
-
-  // Auto-backup to user-chosen folder if enabled
-  if (api?.writeBackupToFolder && typeof localStorage !== "undefined") {
+  // Auto-backup to user-chosen folder if enabled (Desktop / SAF)
+  if (platform.files.writeBackupToFolder && typeof localStorage !== "undefined") {
     try {
       const rawSec = localStorage.getItem("mr-ledger:security:v1");
       if (rawSec) {
         const sec = JSON.parse(rawSec);
         if (sec?.autoBackupToFolder && sec?.backupFolder) {
-          await api.writeBackupToFolder(sec.backupFolder, JSON.stringify(db, null, 2));
+          await platform.files.writeBackupToFolder(
+            sec.backupFolder,
+            "mr-transport-ledger-backup.json",
+            JSON.stringify(db, null, 2)
+          );
           sec.lastAutoBackupAt = new Date().toISOString();
           localStorage.setItem("mr-ledger:security:v1", JSON.stringify(sec));
         }
       }
     } catch {
-      // non-fatal
+      // Auto-backup failure is non-fatal to primary DB write
     }
   }
 }
@@ -172,8 +173,14 @@ export async function importDatabaseJson(data: unknown): Promise<void> {
       merged.tables[k] = incoming.tables[k];
     }
   }
+  const previous = memoryDb ? cloneDb(memoryDb) : null;
   initPromise = Promise.resolve(merged);
-  await persistDb(merged);
+  try {
+    await persistDb(merged, previous);
+  } catch (err) {
+    initPromise = previous ? Promise.resolve(previous) : null;
+    throw err;
+  }
 }
 
 type FilterFn = (row: Record<string, any>) => boolean;
@@ -318,6 +325,7 @@ class QueryBuilder implements PromiseLike<{ data: any; error: { message: string 
       }
 
       const now = new Date().toISOString();
+      const snapshot = cloneDb(db);
 
       if (this.op === "insert") {
         const items = Array.isArray(this.payload) ? this.payload : [this.payload];
@@ -329,7 +337,7 @@ class QueryBuilder implements PromiseLike<{ data: any; error: { message: string 
           ...item,
         }));
         db.tables[this.table].push(...inserted);
-        await persistDb(db);
+        await persistDb(db, snapshot);
 
         if (!this.wantsReturnAfterWrite) return { data: null, error: null };
         if (this.returnMode === "single") return { data: inserted[0], error: null };
@@ -361,7 +369,7 @@ class QueryBuilder implements PromiseLike<{ data: any; error: { message: string 
             results.push(inserted);
           }
         }
-        await persistDb(db);
+        await persistDb(db, snapshot);
         if (!this.wantsReturnAfterWrite) return { data: null, error: null };
         if (this.returnMode === "single") return { data: results[0] ?? null, error: null };
         return { data: results, error: null };
@@ -375,7 +383,7 @@ class QueryBuilder implements PromiseLike<{ data: any; error: { message: string 
           updated.push(next);
           return next;
         });
-        await persistDb(db);
+        await persistDb(db, snapshot);
 
         if (!this.wantsReturnAfterWrite) return { data: null, error: null };
         if (this.returnMode === "single") return { data: updated[0] ?? null, error: null };
@@ -429,7 +437,7 @@ class QueryBuilder implements PromiseLike<{ data: any; error: { message: string 
           }
         }
 
-        await persistDb(db);
+        await persistDb(db, snapshot);
         return { data: null, error: null };
       }
 

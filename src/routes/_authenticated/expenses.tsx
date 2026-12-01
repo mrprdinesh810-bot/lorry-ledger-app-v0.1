@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { todayISO } from "@/lib/date";
+import { getSecuritySettings, verifyPassword } from "@/lib/security";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -63,7 +65,7 @@ type Row = {
 
 const emptyRow = (): Row => ({
   key: crypto.randomUUID(),
-  date: new Date().toISOString().slice(0, 10),
+  date: todayISO(),
   category_id: "",
   lorry_id: "",
   trip_id: "",
@@ -85,7 +87,7 @@ function ExpensesPage() {
 
   // Diesel dialog
   const [dieselOpen, setDieselOpen] = useState(false);
-  const [dDate, setDDate] = useState(new Date().toISOString().slice(0, 10));
+  const [dDate, setDDate] = useState(todayISO);
   const [dLorry, setDLorry] = useState("");
   const [dTrip, setDTrip] = useState("");
   const [dLitres, setDLitres] = useState("");
@@ -96,7 +98,7 @@ function ExpensesPage() {
   const [catName, setCatName] = useState("");
 
   // Quick inline add
-  const [qDate, setQDate] = useState(new Date().toISOString().slice(0, 10));
+  const [qDate, setQDate] = useState(todayISO);
   const [qAmount, setQAmount] = useState("");
   const [qCategory, setQCategory] = useState("");
   const [qLorry, setQLorry] = useState("");
@@ -108,23 +110,30 @@ function ExpensesPage() {
 
   // Edit single expense
   const [editing, setEditing] = useState<Expense | null>(null);
+  const [expenseLimit, setExpenseLimit] = useState(200);
+  const [hasMoreExpenses, setHasMoreExpenses] = useState(false);
+  const [deleteAllPwd, setDeleteAllPwd] = useState("");
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
 
   const dieselCat = useMemo(
     () => categories.find((c) => c.name.toLowerCase() === "diesel"),
     [categories]
   );
 
-  async function load() {
+  async function load(limitOverride?: number) {
     setLoading(true);
+    const limit = limitOverride ?? expenseLimit;
     const [eRes, cRes, lRes, tRes, dRes] = await Promise.all([
-      supabase.from("expenses").select("*").order("date", { ascending: false }).limit(200),
+      supabase.from("expenses").select("*").order("date", { ascending: false }).limit(limit),
       supabase.from("expense_categories").select("*").order("name"),
       supabase.from("lorries").select("id, reg_number, nickname").order("reg_number"),
-      supabase.from("trips").select("id, trip_number, from_loc, to_loc").order("trip_number", { ascending: false }).limit(100),
+      supabase.from("trips").select("id, trip_number, from_loc, to_loc").order("trip_number", { ascending: false }),
       supabase.from("diesel_entries").select("expense_id, litres, rate"),
     ]);
     if (eRes.error) toast.error(eRes.error.message);
-    setExpenses(eRes.data ?? []);
+    const loadedExpenses = eRes.data ?? [];
+    setExpenses(loadedExpenses);
+    setHasMoreExpenses(loadedExpenses.length >= limit);
     setCategories(cRes.data ?? []);
     setLorries(lRes.data ?? []);
     setTrips(tRes.data ?? []);
@@ -312,7 +321,7 @@ function ExpensesPage() {
         <div>
           <h1 className="text-2xl font-semibold">Expenses</h1>
           <p className="text-sm text-muted-foreground">
-            Last 200 entries · Total: {total.toLocaleString()}
+            {expenses.length} entries loaded · Total: ₹{Math.round(total).toLocaleString("en-IN")}
           </p>
         </div>
         <div className="flex gap-2">
@@ -432,7 +441,7 @@ function ExpensesPage() {
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
-              <AlertDialog>
+              <AlertDialog open={deleteAllOpen} onOpenChange={(v) => { setDeleteAllOpen(v); if (!v) setDeleteAllPwd(""); }}>
                 <AlertDialogTrigger asChild>
                   <Button size="sm" variant="destructive" disabled={!expenses.length}>
                     <Trash2 className="h-4 w-4 mr-1" /> Delete all
@@ -443,15 +452,105 @@ function ExpensesPage() {
                     <AlertDialogTitle>Delete ALL expenses?</AlertDialogTitle>
                     <AlertDialogDescription>This permanently removes every expense entry. This cannot be undone.</AlertDialogDescription>
                   </AlertDialogHeader>
+                  {getSecuritySettings().lockEnabled && (
+                    <div className="space-y-1.5 py-2">
+                      <Label htmlFor="del-all-pwd">Enter app password to confirm</Label>
+                      <Input
+                        id="del-all-pwd"
+                        type="password"
+                        value={deleteAllPwd}
+                        onChange={(e) => setDeleteAllPwd(e.target.value)}
+                        placeholder="App password"
+                      />
+                    </div>
+                  )}
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={deleteAll}>Delete all</AlertDialogAction>
+                    <AlertDialogAction
+                      onClick={async (ev) => {
+                        const sec = getSecuritySettings();
+                        if (sec.lockEnabled) {
+                          ev.preventDefault();
+                          const ok = await verifyPassword(deleteAllPwd, sec.passwordHash);
+                          if (!ok) {
+                            toast.error("Incorrect app password");
+                            return;
+                          }
+                          setDeleteAllOpen(false);
+                          setDeleteAllPwd("");
+                        }
+                        deleteAll();
+                      }}
+                    >
+                      Delete all
+                    </AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
             </div>
           </div>
-          <div className="border rounded-md overflow-x-auto">
+
+          {/* Mobile Expense Cards */}
+          <div className="md:hidden space-y-2.5">
+            {loading ? (
+              <div className="text-center py-6 text-sm text-muted-foreground">Loading…</div>
+            ) : expenses.length === 0 ? (
+              <div className="text-center py-6 text-sm text-muted-foreground border rounded-lg bg-card">No expenses yet.</div>
+            ) : (
+              expenses.map((e) => {
+                const d = diesel[e.id];
+                return (
+                  <div key={e.id} className="rounded-lg border bg-card p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Checkbox
+                          className="mt-1"
+                          checked={selected.has(e.id)}
+                          onCheckedChange={() => toggleSel(e.id)}
+                          aria-label="Select row"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm truncate">{catName_(e.category_id)}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {new Date(e.date).toLocaleDateString("en-IN")} · {lorryLabel(e.lorry_id)} · {tripLabel(e.trip_id)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-semibold text-sm tabular-nums">₹{Number(e.amount).toLocaleString("en-IN")}</div>
+                        {d && <div className="text-xs text-muted-foreground">{d.litres}L × ₹{d.rate}</div>}
+                      </div>
+                    </div>
+                    {e.notes && <div className="text-xs text-muted-foreground truncate">{e.notes}</div>}
+                    <div className="flex justify-end gap-1 pt-1 border-t">
+                      <Button size="sm" variant="ghost" className="min-h-10 min-w-10" onClick={() => setEditing(e)}>
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button size="sm" variant="ghost" className="min-h-10 min-w-10">
+                            <Trash2 className="h-4 w-4 text-destructive" />
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Delete this expense?</AlertDialogTitle>
+                            <AlertDialogDescription>This cannot be undone.</AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction onClick={() => removeExpense(e.id)}>Delete</AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden md:block border rounded-md overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -528,6 +627,21 @@ function ExpensesPage() {
               </TableBody>
             </Table>
           </div>
+          {hasMoreExpenses && (
+            <div className="flex justify-center pt-2">
+              <Button
+                variant="outline"
+                className="min-h-11"
+                onClick={() => {
+                  const nextLimit = expenseLimit + 200;
+                  setExpenseLimit(nextLimit);
+                  load(nextLimit);
+                }}
+              >
+                Load older expenses (+200)
+              </Button>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="categories" className="mt-4 space-y-4">
@@ -557,6 +671,21 @@ function ExpensesPage() {
               </TableBody>
             </Table>
           </div>
+          {hasMoreExpenses && (
+            <div className="flex justify-center pt-2">
+              <Button
+                variant="outline"
+                className="min-h-11"
+                onClick={() => {
+                  const nextLimit = expenseLimit + 200;
+                  setExpenseLimit(nextLimit);
+                  load(nextLimit);
+                }}
+              >
+                Load older expenses (+200)
+              </Button>
+            </div>
+          )}
         </TabsContent>
       </Tabs>
 

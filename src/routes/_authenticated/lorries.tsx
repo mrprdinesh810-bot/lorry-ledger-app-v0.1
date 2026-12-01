@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { todayISO } from "@/lib/date";
+import { syncReminders } from "@/lib/reminders";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,6 +36,7 @@ type LorryDoc = {
   lorry_id: string;
   doc_type: string;
   expiry_date: string;
+  amount?: number;
 };
 
 function daysUntil(date: string) {
@@ -52,10 +55,11 @@ function LorriesPage() {
 
   async function load() {
     setLoading(true);
-    const [{ data: l }, { data: d }] = await Promise.all([
+    const [{ data: l, error: e1 }, { data: d, error: e2 }] = await Promise.all([
       supabase.from("lorries").select("*").order("created_at", { ascending: false }),
       supabase.from("lorry_documents").select("*").order("expiry_date"),
     ]);
+    if (e1 || e2) toast.error(e1?.message || e2?.message || "Failed to load lorries");
     setLorries(l ?? []);
     setDocs(d ?? []);
     setLoading(false);
@@ -73,18 +77,77 @@ function LorriesPage() {
   }
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="p-4 md:p-6 space-y-4 md:space-y-6">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-semibold">Lorries</h1>
+          <h1 className="text-xl md:text-2xl font-semibold">Lorries</h1>
           <p className="text-sm text-muted-foreground">Manage vehicles and their documents.</p>
         </div>
-        <Button onClick={() => { setEditing(null); setFormOpen(true); }}>
+        <Button className="min-h-11" onClick={() => { setEditing(null); setFormOpen(true); }}>
           <Plus className="h-4 w-4 mr-1" /> Add Lorry
         </Button>
       </div>
 
-      <div className="border rounded-md">
+      {/* Mobile Cards */}
+      <div className="md:hidden space-y-2.5">
+        {loading ? (
+          <div className="text-center py-8 text-sm text-muted-foreground">Loading…</div>
+        ) : lorries.length === 0 ? (
+          <div className="text-center py-8 text-sm text-muted-foreground border rounded-lg bg-card">
+            No lorries yet. Add your first one.
+          </div>
+        ) : (
+          lorries.map((l) => {
+            const ldocs = docs.filter((d) => d.lorry_id === l.id);
+            const expiring = ldocs.filter((d) => daysUntil(d.expiry_date) <= 30);
+            return (
+              <div key={l.id} className="rounded-lg border bg-card p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-base">{l.reg_number}</div>
+                    {l.nickname && <div className="text-xs text-muted-foreground">{l.nickname}</div>}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="outline">{ldocs.length} docs</Badge>
+                    {expiring.length > 0 && (
+                      <Badge variant="destructive">{expiring.length} expiring</Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="flex justify-end gap-1 pt-2 border-t">
+                  <Button size="sm" variant="outline" className="min-h-10" onClick={() => setDocsFor(l)}>
+                    <FileText className="h-4 w-4 mr-1" /> Docs
+                  </Button>
+                  <Button size="sm" variant="ghost" className="min-h-10 min-w-10" onClick={() => { setEditing(l); setFormOpen(true); }}>
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button size="sm" variant="ghost" className="min-h-10 min-w-10">
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Delete {l.reg_number}?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          This will also delete its documents. Trips referencing it will be kept but unlinked.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+                        <AlertDialogAction onClick={() => handleDelete(l.id)}>Delete</AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="hidden md:block border rounded-md">
         <Table>
           <TableHeader>
             <TableRow>
@@ -222,7 +285,7 @@ function LorryFormDialog({
 }
 
 const DEFAULT_DOC_TYPES = ["Insurance", "Fitness", "Permit", "PUC", "Road Tax", "Registration"];
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => todayISO();
 
 function DocsDialog({
   lorry, onClose, docs, onChanged,
@@ -235,6 +298,7 @@ function DocsDialog({
   const [type, setType] = useState(DEFAULT_DOC_TYPES[0]);
   const [customType, setCustomType] = useState("");
   const [expiry, setExpiry] = useState(todayStr());
+  const [amount, setAmount] = useState("");
   const [saving, setSaving] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
 
@@ -242,6 +306,7 @@ function DocsDialog({
     setType(DEFAULT_DOC_TYPES[0]);
     setCustomType("");
     setExpiry(todayStr());
+    setAmount("");
     setEditId(null);
   }, [lorry]);
 
@@ -257,6 +322,7 @@ function DocsDialog({
       setCustomType(d.doc_type);
     }
     setExpiry(d.expiry_date);
+    setAmount(d.amount ? String(d.amount) : "");
   }
 
   function cancelEdit() {
@@ -264,27 +330,30 @@ function DocsDialog({
     setType(DEFAULT_DOC_TYPES[0]);
     setCustomType("");
     setExpiry(todayStr());
+    setAmount("");
   }
 
   async function save() {
     const finalType = type === "__custom" ? customType.trim() : type;
     if (!finalType) return toast.error("Document type required");
     if (!expiry) return toast.error("Expiry date required");
+    const parsedAmount = Number(amount) || 0;
     setSaving(true);
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setSaving(false); return; }
     const { error } = editId
       ? await supabase.from("lorry_documents")
-          .update({ doc_type: finalType, expiry_date: expiry })
+          .update({ doc_type: finalType, expiry_date: expiry, amount: parsedAmount })
           .eq("id", editId)
       : await supabase.from("lorry_documents").insert({
-          lorry_id: lorry!.id, doc_type: finalType, expiry_date: expiry, user_id: user.id,
+          lorry_id: lorry!.id, doc_type: finalType, expiry_date: expiry, amount: parsedAmount, user_id: user.id,
         });
     setSaving(false);
     if (error) return toast.error(error.message);
     toast.success(editId ? "Document updated" : "Document added");
     cancelEdit();
     onChanged();
+    syncReminders().catch(() => {});
   }
 
   async function remove(id: string) {
@@ -293,6 +362,7 @@ function DocsDialog({
     toast.success("Document removed");
     if (editId === id) cancelEdit();
     onChanged();
+    syncReminders().catch(() => {});
   }
 
   return (
@@ -341,7 +411,7 @@ function DocsDialog({
           </Table>
         </div>
 
-        <div className="grid grid-cols-3 gap-3 pt-2">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2">
           <div className="space-y-2">
             <Label>Type</Label>
             <select
@@ -363,6 +433,16 @@ function DocsDialog({
           <div className="space-y-2">
             <Label>Expiry Date</Label>
             <Input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Label>Amount (₹)</Label>
+            <Input
+              type="text"
+              inputMode="decimal"
+              placeholder="0"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))}
+            />
           </div>
           <div className="flex items-end gap-2">
             <Button className="flex-1" onClick={save} disabled={saving}>

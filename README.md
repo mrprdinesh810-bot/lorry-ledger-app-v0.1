@@ -4,7 +4,7 @@
 
 ### The Complete Lorry Transport Business Manager
 
-**An offline-first Windows desktop app to manage trips, freight income, expenses, drivers, vehicles, documents & financial reports — all in one place.**
+**An offline-first Windows desktop & Android mobile app to manage trips, freight income, expenses, drivers, vehicles, documents & financial reports — all in one place.**
 
 [![CI Build](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/actions/workflows/ci.yml/badge.svg)](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/actions/workflows/ci.yml)
 [![Release](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/actions/workflows/release.yml/badge.svg)](https://github.com/mrprdinesh810-bot/lorry-ledger-app-v0.1/actions/workflows/release.yml)
@@ -157,6 +157,8 @@ npm run dev
 | `npm run electron:dev` | Dev mode with hot-reload in Electron |
 | `npm run electron:pack:win` | Package portable Windows folder |
 | `npm run electron:installer` | Build Windows NSIS Setup installer |
+| `npm test` | Run Vitest unit & business-rule tests |
+| `npm run mobile:sync` | Build web assets & sync Capacitor Android |
 
 ### Optional: Google Drive OAuth Setup
 
@@ -299,8 +301,8 @@ Push tag v* ──► Release Workflow ──► Build NSIS Installer
 - [x] Password + Windows Hello biometric lock
 - [x] Google Drive cloud backup & sync
 - [x] Automatic in-app updates via GitHub Releases
+- [x] Android mobile app (Capacitor + SQLCipher encrypted storage, biometrics, `.xlsx` sharing, expiry notifications, APK updater)
 - [ ] Multi-language support (Tamil, Hindi, English)
-- [ ] Mobile companion app (view-only)
 - [ ] SMS/WhatsApp payment reminders
 - [ ] GST invoice generation
 - [ ] Multi-user support with role-based access

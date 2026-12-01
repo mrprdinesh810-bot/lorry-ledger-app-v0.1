@@ -34,4 +34,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return () => ipcRenderer.removeListener("app:update-event", handler);
   },
   openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
+  showNotification: (title, body) =>
+    ipcRenderer.invoke("app:show-notification", { title, body }),
 });

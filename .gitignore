@@ -5,6 +5,7 @@ node_modules/
 dist/
 electron-release/
 electron-installer/
+android-release/
 
 # IDE
 .vscode/
@@ -33,3 +34,5 @@ tsconfig.tsbuildinfo
 electron/google-config.json
 *.pem
 *.key
+*.jks
+*.keystore

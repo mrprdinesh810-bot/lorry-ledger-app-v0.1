@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Download, RefreshCw } from "lucide-react";
+import { getPlatform } from "@/platform";
 import { toast } from "sonner";
 
 const UPDATE_SOURCE_KEY = "mr-ledger:update-source";
@@ -46,26 +47,15 @@ export type UpdateInfo = {
   currentVersion: string;
   latestVersion: string;
   downloadUrl: string;
+  sha256Url?: string;
   notes: string;
   hasUpdate: boolean;
 };
 
 export async function checkAppUpdate(sourceOverride?: string): Promise<UpdateInfo | null> {
-  const api = (window as any).electronAPI;
-  if (!api?.checkForUpdates) return null;
   const source = (sourceOverride ?? getUpdateSource()).trim();
   if (!source) return null;
-  const res = await api.checkForUpdates(source);
-  const hasUpdate =
-    Boolean(res?.latestVersion) &&
-    isNewerVersion(res.latestVersion, res.currentVersion || "1.0.0");
-  return {
-    currentVersion: res.currentVersion || "1.0.0",
-    latestVersion: res.latestVersion || res.currentVersion || "1.0.0",
-    downloadUrl: res.downloadUrl || "",
-    notes: res.notes || "",
-    hasUpdate,
-  };
+  return getPlatform().updates.checkForUpdates(source);
 }
 
 export function UpdateChecker() {
@@ -77,9 +67,9 @@ export function UpdateChecker() {
 
   useEffect(() => {
     let cancelled = false;
-    const api = (window as any).electronAPI;
+    const platform = getPlatform();
 
-    const unsub = api?.onUpdateEvent?.((ev: any) => {
+    const unsub = platform.updates.onUpdateEvent?.((ev) => {
       if (ev?.type === "progress") {
         setProgress(ev.percent ?? 0);
       } else if (ev?.type === "downloaded") {
@@ -89,8 +79,8 @@ export function UpdateChecker() {
         toast.success("Update downloaded! Click Restart & Install.");
       } else if (ev?.type === "error") {
         setDownloading(false);
-        if (update?.downloadUrl && api?.openExternal) {
-          api.openExternal(update.downloadUrl);
+        if (update?.downloadUrl) {
+          platform.updates.openExternal(update.downloadUrl);
         } else {
           toast.error(ev?.message || "Auto-update failed");
         }
@@ -122,34 +112,33 @@ export function UpdateChecker() {
   if (!update) return null;
 
   const handleUpdateNow = async () => {
-    const api = (window as any).electronAPI;
-    if (api?.startAutoUpdate) {
+    const platform = getPlatform();
+    if (platform.updates.startAutoUpdate) {
       setDownloading(true);
       setProgress(0);
       try {
-        const res = await api.startAutoUpdate();
+        const res = await platform.updates.startAutoUpdate(update.downloadUrl, update.sha256Url);
         if (res?.fallback) {
           setDownloading(false);
-          if (update.downloadUrl && api?.openExternal) {
-            api.openExternal(update.downloadUrl);
+          if (update.downloadUrl) {
+            await platform.updates.openExternal(update.downloadUrl);
           }
           setOpen(false);
         }
       } catch {
         setDownloading(false);
-        if (update.downloadUrl && api?.openExternal) {
-          api.openExternal(update.downloadUrl);
+        if (update.downloadUrl) {
+          await platform.updates.openExternal(update.downloadUrl);
         }
       }
     } else if (update.downloadUrl) {
-      window.open(update.downloadUrl, "_blank");
+      await platform.updates.openExternal(update.downloadUrl);
       setOpen(false);
     }
   };
 
   const handleInstall = () => {
-    const api = (window as any).electronAPI;
-    api?.installAutoUpdate?.();
+    getPlatform().updates.installAutoUpdate?.();
   };
 
   return (

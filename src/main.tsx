@@ -5,8 +5,13 @@ import {
   createRouter,
   createHashHistory,
 } from "@tanstack/react-router";
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-600.css";
 import "./styles.css";
 import { routeTree } from "./routeTree.gen";
+import { initThemeListener } from "./lib/theme";
+
+initThemeListener();
 
 const hashHistory = createHashHistory();
 

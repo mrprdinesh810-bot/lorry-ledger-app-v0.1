@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { todayISO } from "@/lib/date";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,7 +19,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Pencil, Trash2, Plus, Wallet, X, Upload } from "lucide-react";
+import { Pencil, Trash2, Plus, Wallet, X, Upload, Search, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { ImportLedgerDialog } from "@/components/import-ledger-dialog";
 
@@ -80,6 +81,15 @@ function TripsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [markPaidModal, setMarkPaidModal] = useState<{ tripIds: string[]; paidDate: string } | null>(null);
+  const [unpaidConfirmTrip, setUnpaidConfirmTrip] = useState<Trip | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterLorry, setFilterLorry] = useState("");
+  const [filterDriver, setFilterDriver] = useState("");
+  const [filterStatus, setFilterStatus] = useState<"" | "paid" | "unpaid">("");
+  const [filterFrom, setFilterFrom] = useState("");
+  const [filterTo, setFilterTo] = useState("");
 
   async function load() {
     setLoading(true);
@@ -90,6 +100,8 @@ function TripsPage() {
       supabase.from("trip_payments").select("*"),
       supabase.from("trip_legs").select("*").order("position"),
     ]);
+    const err = t.error || l.error || d.error || p.error || lg.error;
+    if (err) toast.error(err.message);
     setTrips((t.data ?? []) as Trip[]);
     setLorries(l.data ?? []);
     setDrivers(d.data ?? []);
@@ -139,16 +151,25 @@ function TripsPage() {
       t.payment_status === "paid" || (Number(t.freight_income) > 0 && received >= Number(t.freight_income));
 
     if (isCurrentlyPaid) {
-      await supabase.from("trip_payments").delete().eq("trip_id", t.id);
-      await supabase.from("trips").update({ payment_status: "pending" }).eq("id", t.id);
-      toast.success(`Trip #${t.trip_number} marked Unpaid (pending)`);
-      load();
+      setUnpaidConfirmTrip(t);
     } else {
       setMarkPaidModal({
         tripIds: [t.id],
-        paidDate: new Date().toISOString().slice(0, 10),
+        paidDate: todayISO(),
       });
     }
+  }
+
+  async function confirmMarkUnpaid() {
+    if (!unpaidConfirmTrip) return;
+    const t = unpaidConfirmTrip;
+    const { error: delErr } = await supabase.from("trip_payments").delete().eq("trip_id", t.id);
+    if (delErr) return toast.error(delErr.message);
+    const { error: updErr } = await supabase.from("trips").update({ payment_status: "pending" }).eq("id", t.id);
+    if (updErr) return toast.error(updErr.message);
+    toast.success(`Trip #${t.trip_number} marked Unpaid (pending)`);
+    setUnpaidConfirmTrip(null);
+    load();
   }
 
   async function confirmMarkPaid() {
@@ -166,7 +187,7 @@ function TripsPage() {
           user_id: user.id,
           trip_id: id,
           amount: remaining,
-          date: paidDate || new Date().toISOString().slice(0, 10),
+          date: paidDate || todayISO(),
           notes: "Marked paid",
         });
       }
@@ -250,22 +271,125 @@ function TripsPage() {
     return t.material ?? "—";
   }
 
+  const filteredTrips = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return trips.filter((t) => {
+      if (filterLorry && t.lorry_id !== filterLorry) return false;
+      if (filterDriver && t.driver1_id !== filterDriver && t.driver2_id !== filterDriver) return false;
+      if (filterFrom && t.date < filterFrom) return false;
+      if (filterTo && t.date > filterTo) return false;
+
+      const received = paidByTrip.get(t.id) ?? 0;
+      const pending = Math.max(0, Number(t.freight_income) - received);
+      const isPaid = t.payment_status === "paid" || (Number(t.freight_income) > 0 && pending === 0);
+      if (filterStatus === "paid" && !isPaid) return false;
+      if (filterStatus === "unpaid" && isPaid) return false;
+
+      if (q) {
+        const numMatch = String(t.trip_number).includes(q.replace(/^#/, ""));
+        const custMatch = (t.customer_name || "").toLowerCase().includes(q);
+        const routeMatch = routeLabel(t).toLowerCase().includes(q);
+        const matMatch = materialLabel(t).toLowerCase().includes(q);
+        if (!numMatch && !custMatch && !routeMatch && !matMatch) return false;
+      }
+      return true;
+    });
+  }, [trips, searchQuery, filterLorry, filterDriver, filterStatus, filterFrom, filterTo, paidByTrip, legsByTrip]);
+
+  const activeFilterCount = [filterLorry, filterDriver, filterStatus, filterFrom, filterTo].filter(Boolean).length;
+
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="p-4 md:p-6 space-y-4 md:space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Trips</h1>
+          <h1 className="text-xl md:text-2xl font-semibold">Trips</h1>
           <p className="text-sm text-muted-foreground">Each trip can have multiple legs (from → to stops).</p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => setImportOpen(true)}>
-            <Upload className="h-4 w-4 mr-1" /> Import Ledger
+          <Button variant="outline" className="min-h-11" onClick={() => setImportOpen(true)}>
+            <Upload className="h-4 w-4 mr-1" /> Import
           </Button>
-          <Button onClick={() => { setEditing(null); setFormOpen(true); }}>
+          <Button className="min-h-11" onClick={() => { setEditing(null); setFormOpen(true); }}>
             <Plus className="h-4 w-4 mr-1" /> Add Trip
           </Button>
         </div>
       </div>
+
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search #trip, customer, place…"
+            className="pl-9 min-h-11"
+          />
+        </div>
+        <Button
+          variant={activeFilterCount > 0 ? "default" : "outline"}
+          className="min-h-11 shrink-0"
+          onClick={() => setFiltersOpen((v) => !v)}
+        >
+          <SlidersHorizontal className="h-4 w-4 mr-1.5" />
+          Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+        </Button>
+      </div>
+
+      {filtersOpen && (
+        <div className="rounded-lg border bg-card p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="space-y-1">
+            <Label className="text-xs">Lorry</Label>
+            <Select value={filterLorry} onChange={setFilterLorry}>
+              <option value="">All lorries</option>
+              {lorries.map((l) => (
+                <option key={l.id} value={l.id}>{l.reg_number}</option>
+              ))}
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">Driver</Label>
+            <Select value={filterDriver} onChange={setFilterDriver}>
+              <option value="">All drivers</option>
+              {drivers.map((d) => (
+                <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">Payment</Label>
+            <Select value={filterStatus} onChange={(v) => setFilterStatus(v as any)}>
+              <option value="">All</option>
+              <option value="paid">Paid</option>
+              <option value="unpaid">Unpaid</option>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">From Date</Label>
+            <Input type="date" value={filterFrom} onChange={(e) => setFilterFrom(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">To Date</Label>
+            <div className="flex gap-2">
+              <Input type="date" value={filterTo} onChange={(e) => setFilterTo(e.target.value)} />
+              {activeFilterCount > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setFilterLorry("");
+                    setFilterDriver("");
+                    setFilterStatus("");
+                    setFilterFrom("");
+                    setFilterTo("");
+                  }}
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {selected.size > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-4 py-2.5">
@@ -277,15 +401,29 @@ function TripsPage() {
               onClick={() =>
                 setMarkPaidModal({
                   tripIds: Array.from(selected),
-                  paidDate: new Date().toISOString().slice(0, 10),
+                  paidDate: todayISO(),
                 })
               }
             >
               Mark Selected Paid
             </Button>
-            <Button size="sm" variant="outline" onClick={bulkMarkUnpaid}>
-              Mark Selected Unpaid
-            </Button>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="sm" variant="outline">Mark Selected Unpaid</Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Mark {selected.size} trip(s) as Unpaid?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will delete all recorded payments for the selected trips.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={bulkMarkUnpaid}>Mark Unpaid</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button size="sm" variant="destructive">Delete Selected</Button>
@@ -307,15 +445,117 @@ function TripsPage() {
         </div>
       )}
 
-      <div className="border rounded-md overflow-x-auto">
+      {/* Mobile Card List */}
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="text-center py-8 text-sm text-muted-foreground">Loading…</div>
+        ) : filteredTrips.length === 0 ? (
+          <div className="text-center py-8 text-sm text-muted-foreground border rounded-lg bg-card">
+            {trips.length === 0 ? "No trips yet." : "No trips match your search or filters."}
+          </div>
+        ) : (
+          filteredTrips.map((t) => {
+            const received = paidByTrip.get(t.id) ?? 0;
+            const pending = Math.max(0, Number(t.freight_income) - received);
+            const isPaid = t.payment_status === "paid" || (Number(t.freight_income) > 0 && pending === 0);
+            const tripLegs = legsByTrip.get(t.id) ?? [];
+            return (
+              <div key={t.id} className="rounded-lg border bg-card p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Checkbox
+                      className="mt-1"
+                      checked={selected.has(t.id)}
+                      onCheckedChange={(v) => {
+                        const next = new Set(selected);
+                        if (v === true) next.add(t.id);
+                        else next.delete(t.id);
+                        setSelected(next);
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm">
+                        #{t.trip_number} · {lorryLabel(t.lorry_id)}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {new Date(t.date).toLocaleDateString("en-IN")}
+                        {t.customer_name ? ` · ${t.customer_name}` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => togglePaidStatus(t)}
+                    className="min-h-8 shrink-0"
+                  >
+                    <Badge variant={isPaid ? "default" : "destructive"}>
+                      {isPaid ? "Paid" : "Unpaid"}
+                    </Badge>
+                  </button>
+                </div>
+
+                <div className="text-sm font-medium">
+                  {routeLabel(t)}
+                  {tripLegs.length > 0 && (
+                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                      ({tripLegs.length} leg{tripLegs.length > 1 ? "s" : ""})
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t text-sm">
+                  <div>
+                    <span className="font-semibold tabular-nums">
+                      ₹{Number(t.freight_income).toLocaleString("en-IN")}
+                    </span>
+                    {pending > 0 && (
+                      <span className="ml-2 text-xs text-destructive tabular-nums">
+                        Pending ₹{pending.toLocaleString("en-IN")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button size="sm" variant="ghost" className="min-h-10 min-w-10" onClick={() => setPaymentsFor(t)}>
+                      <Wallet className="h-4 w-4" />
+                    </Button>
+                    <Button size="sm" variant="ghost" className="min-h-10 min-w-10" onClick={() => { setEditing(t); setFormOpen(true); }}>
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button size="sm" variant="ghost" className="min-h-10 min-w-10">
+                          <Trash2 className="h-4 w-4 text-destructive" />
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>Delete trip #{t.trip_number}?</AlertDialogTitle>
+                          <AlertDialogDescription>This also removes its legs and payments. Linked expenses are unlinked.</AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction onClick={() => handleDelete(t.id)}>Delete</AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Table */}
+      <div className="hidden md:block border rounded-md overflow-x-auto">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead className="w-10">
                 <Checkbox
-                  checked={trips.length > 0 && selected.size === trips.length}
+                  checked={filteredTrips.length > 0 && selected.size === filteredTrips.length}
                   onCheckedChange={(v) => {
-                    if (v === true) setSelected(new Set(trips.map((t) => t.id)));
+                    if (v === true) setSelected(new Set(filteredTrips.map((t) => t.id)));
                     else setSelected(new Set());
                   }}
                 />
@@ -339,9 +579,9 @@ function TripsPage() {
           <TableBody>
             {loading ? (
               <TableRow><TableCell colSpan={14} className="text-center py-8 text-muted-foreground">Loading…</TableCell></TableRow>
-            ) : trips.length === 0 ? (
-              <TableRow><TableCell colSpan={14} className="text-center py-8 text-muted-foreground">No trips yet.</TableCell></TableRow>
-            ) : trips.map((t) => {
+            ) : filteredTrips.length === 0 ? (
+              <TableRow><TableCell colSpan={14} className="text-center py-8 text-muted-foreground">{trips.length === 0 ? "No trips yet." : "No trips match your search or filters."}</TableCell></TableRow>
+            ) : filteredTrips.map((t) => {
               const received = paidByTrip.get(t.id) ?? 0;
               const pending = Math.max(0, Number(t.freight_income) - received);
               const isPaid = t.payment_status === "paid" || (Number(t.freight_income) > 0 && pending === 0);
@@ -460,6 +700,21 @@ function TripsPage() {
         </DialogContent>
       </Dialog>
 
+      <AlertDialog open={!!unpaidConfirmTrip} onOpenChange={(v) => { if (!v) setUnpaidConfirmTrip(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Mark Trip #{unpaidConfirmTrip?.trip_number} as Unpaid?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will delete all recorded payments for this trip and set its status to pending.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmMarkUnpaid}>Mark Unpaid</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <PaymentsDialog
         trip={paymentsFor}
         onClose={() => setPaymentsFor(null)}
@@ -483,7 +738,7 @@ function TripForm({
   drivers: Driver[];
   onSaved: () => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayISO();
   const [date, setDate] = useState(today);
   const [lorryId, setLorryId] = useState("");
   const [d1, setD1] = useState("");
@@ -622,106 +877,150 @@ function TripForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
+      <DialogContent className="sm:max-w-3xl">
+        <DialogHeader className="text-left pr-8">
           <DialogTitle>{trip ? `Edit Trip #${trip.trip_number}` : "Add Trip"}</DialogTitle>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+          <div className="space-y-1.5">
             <Label>Date</Label>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input type="date" className="min-h-11" value={date} onChange={(e) => setDate(e.target.value)} />
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Lorry</Label>
             <Select value={lorryId} onChange={setLorryId}>
               <option value="">— select —</option>
               {lorries.map((l) => <option key={l.id} value={l.id}>{l.nickname ? `${l.reg_number} (${l.nickname})` : l.reg_number}</option>)}
             </Select>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Driver 1</Label>
             <Select value={d1} onChange={setD1}>
               <option value="">— select —</option>
               {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </Select>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Driver 2 (optional)</Label>
             <Select value={d2} onChange={setD2}>
               <option value="">—</option>
               {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </Select>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Customer</Label>
-            <Input value={customer} onChange={(e) => setCustomer(e.target.value)} />
+            <Input className="min-h-11" value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Customer name" />
           </div>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label>Freight Income (auto from legs)</Label>
-            <Input type="text" value={totalIncome.toLocaleString()} readOnly className="bg-muted font-semibold" />
+            <Input type="text" value={`₹${totalIncome.toLocaleString("en-IN")}`} readOnly className="min-h-11 bg-muted font-semibold tabular-nums" />
           </div>
         </div>
 
         <div className="space-y-3 pt-4 border-t">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold">Legs</h3>
               <p className="text-xs text-muted-foreground">Add each from → to stop in this trip.</p>
             </div>
-            <Button type="button" size="sm" variant="outline" onClick={addLeg}>
+            <Button type="button" size="sm" variant="outline" className="min-h-10 shrink-0" onClick={addLeg}>
               <Plus className="h-4 w-4 mr-1" /> Add leg
             </Button>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-3">
             {legDrafts.map((leg, idx) => (
-              <div key={idx} className="grid grid-cols-[28px_140px_1fr_1fr_1fr_120px_36px] gap-2 items-end">
-                <div className="text-xs text-muted-foreground pb-2 text-center">{idx + 1}</div>
-                <div className="space-y-1">
-                  {idx === 0 && <Label className="text-xs">Date</Label>}
-                  <Input type="date" value={leg.date} onChange={(e) => updateLeg(idx, { date: e.target.value })} />
+              <div key={idx}>
+                {/* Mobile Leg Card */}
+                <div className="md:hidden rounded-lg border bg-card p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-muted-foreground">Leg {idx + 1}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 px-2 text-xs text-destructive"
+                      onClick={() => removeLeg(idx)}
+                      disabled={legDrafts.length === 1}
+                    >
+                      <X className="h-4 w-4 mr-1" /> Remove
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-xs">From</Label>
+                      <Input className="min-h-11" value={leg.from_loc} onChange={(e) => updateLeg(idx, { from_loc: e.target.value })} placeholder="From" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">To</Label>
+                      <Input className="min-h-11" value={leg.to_loc} onChange={(e) => updateLeg(idx, { to_loc: e.target.value })} placeholder="To" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Material</Label>
+                      <Input className="min-h-11" value={leg.material} onChange={(e) => updateLeg(idx, { material: e.target.value })} placeholder="Material" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Income (₹)</Label>
+                      <Input className="min-h-11 tabular-nums" type="text" inputMode="decimal" value={leg.income} onChange={(e) => updateLeg(idx, { income: e.target.value })} placeholder="0" />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Leg Date</Label>
+                    <Input className="min-h-11" type="date" value={leg.date} onChange={(e) => updateLeg(idx, { date: e.target.value })} />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  {idx === 0 && <Label className="text-xs">From</Label>}
-                  <Input value={leg.from_loc} onChange={(e) => updateLeg(idx, { from_loc: e.target.value })} placeholder="From" />
+
+                {/* Desktop Leg Row */}
+                <div className="hidden md:grid grid-cols-[28px_140px_1fr_1fr_1fr_120px_36px] gap-2 items-end">
+                  <div className="text-xs text-muted-foreground pb-2 text-center">{idx + 1}</div>
+                  <div className="space-y-1">
+                    {idx === 0 && <Label className="text-xs">Date</Label>}
+                    <Input type="date" value={leg.date} onChange={(e) => updateLeg(idx, { date: e.target.value })} />
+                  </div>
+                  <div className="space-y-1">
+                    {idx === 0 && <Label className="text-xs">From</Label>}
+                    <Input value={leg.from_loc} onChange={(e) => updateLeg(idx, { from_loc: e.target.value })} placeholder="From" />
+                  </div>
+                  <div className="space-y-1">
+                    {idx === 0 && <Label className="text-xs">To</Label>}
+                    <Input value={leg.to_loc} onChange={(e) => updateLeg(idx, { to_loc: e.target.value })} placeholder="To" />
+                  </div>
+                  <div className="space-y-1">
+                    {idx === 0 && <Label className="text-xs">Material</Label>}
+                    <Input value={leg.material} onChange={(e) => updateLeg(idx, { material: e.target.value })} placeholder="Material" />
+                  </div>
+                  <div className="space-y-1">
+                    {idx === 0 && <Label className="text-xs">Income</Label>}
+                    <Input type="text" inputMode="decimal" value={leg.income} onChange={(e) => updateLeg(idx, { income: e.target.value })} placeholder="0" />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => removeLeg(idx)}
+                    disabled={legDrafts.length === 1}
+                    title="Remove leg"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
                 </div>
-                <div className="space-y-1">
-                  {idx === 0 && <Label className="text-xs">To</Label>}
-                  <Input value={leg.to_loc} onChange={(e) => updateLeg(idx, { to_loc: e.target.value })} placeholder="To" />
-                </div>
-                <div className="space-y-1">
-                  {idx === 0 && <Label className="text-xs">Material</Label>}
-                  <Input value={leg.material} onChange={(e) => updateLeg(idx, { material: e.target.value })} placeholder="Material" />
-                </div>
-                <div className="space-y-1">
-                  {idx === 0 && <Label className="text-xs">Income</Label>}
-                  <Input type="text" inputMode="decimal" value={leg.income} onChange={(e) => updateLeg(idx, { income: e.target.value })} placeholder="0" />
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => removeLeg(idx)}
-                  disabled={legDrafts.length === 1}
-                  title="Remove leg"
-                >
-                  <X className="h-4 w-4" />
-                </Button>
               </div>
             ))}
             <div className="flex justify-end pt-2 border-t mt-2">
-              <div className="text-sm">Total income: <span className="font-semibold text-base">₹{totalIncome.toLocaleString()}</span></div>
+              <div className="text-sm">Total income: <span className="font-semibold text-base tabular-nums">₹{totalIncome.toLocaleString("en-IN")}</span></div>
             </div>
           </div>
         </div>
 
-        <div className="space-y-2 pt-2">
+        <div className="space-y-1.5 pt-2">
           <Label>Notes</Label>
-          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Optional notes" />
         </div>
 
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={save} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+        <DialogFooter className="gap-2 pt-2">
+          <Button variant="outline" className="min-h-11 w-full sm:w-auto" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button className="min-h-11 w-full sm:w-auto" onClick={save} disabled={saving}>{saving ? "Saving…" : "Save Trip"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -736,7 +1035,7 @@ function PaymentsDialog({
   payments: Payment[];
   onChanged: () => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayISO();
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(today);
   const [saving, setSaving] = useState(false);
