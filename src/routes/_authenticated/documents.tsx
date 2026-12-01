@@ -181,7 +181,51 @@ function DocumentsPage() {
   };
 
   const renderTable = (data: Row[]) => (
-    <Table>
+    <>
+      <div className="md:hidden space-y-2.5">
+        {data.length === 0 ? (
+          <div className="text-center text-muted-foreground py-8 border rounded-lg bg-card">
+            {loading ? "Loading..." : "Nothing here."}
+          </div>
+        ) : (
+          data.map((r) => {
+            const s = statusOf(r.daysLeft);
+            const draftVal = drafts[r.id];
+            const shown = draftVal !== undefined ? draftVal : (r.amount ? String(r.amount) : "");
+            return (
+              <div key={r.id} className="rounded-lg border bg-card p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-sm">{r.owner}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {r.kind} · {r.doc_type} · {new Date(r.expiry).toLocaleDateString("en-IN")}
+                    </div>
+                  </div>
+                  <Badge variant={s.variant}>{s.label}</Badge>
+                </div>
+                {r.kind === "Lorry" && (
+                  <div className="flex items-center justify-between gap-3 pt-2 border-t">
+                    <span className="text-xs text-muted-foreground">Amount Paid (₹)</span>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      value={shown}
+                      placeholder="0"
+                      onChange={(e) => setDrafts((d) => ({ ...d, [r.id]: e.target.value.replace(/[^0-9.]/g, "") }))}
+                      onBlur={() => saveAmount(r)}
+                      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                      className="w-32 text-right tabular-nums"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="hidden md:block">
+        <Table>
       <TableHeader>
         <TableRow>
           <TableHead>Type</TableHead>
@@ -232,7 +276,9 @@ function DocumentsPage() {
           })
         )}
       </TableBody>
-    </Table>
+      </Table>
+      </div>
+    </>
   );
 
   return (

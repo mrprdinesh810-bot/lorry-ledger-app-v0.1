@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx-js-style";
 import { supabase } from "@/integrations/supabase/client";
+import { todayISO } from "@/lib/date";
 
 export type ParsedLeg = {
   date: string;
@@ -71,7 +72,7 @@ function normalizeDate(raw: string): string {
     const y = m[3].length === 2 ? `20${m[3]}` : m[3];
     return `${y}-${mo}-${d}`;
   }
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 function parseAmount(raw: unknown): number {
@@ -128,7 +129,7 @@ export function parseLedgerRows(rows: string[][]): ParsedLedger {
       const rowText = row.join(" ");
       const isMarkedUnpaid = /\b(unpaid|pending)\b/i.test(rowText);
       const dateMatch = first.match(/(\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})/);
-      const parsedTripDate = dateMatch ? normalizeDate(dateMatch[1]) : new Date().toISOString().slice(0, 10);
+      const parsedTripDate = dateMatch ? normalizeDate(dateMatch[1]) : todayISO();
       currentTrip = {
         trip_number: parseInt(tripMatch[1], 10),
         date: parsedTripDate,
@@ -314,7 +315,7 @@ export async function importParsedLedger(
         user_id: userId,
         trip_id: createdTrip.id,
         amount: t.totalIncome,
-        date: t.paidDate || new Date().toISOString().slice(0, 10),
+        date: t.paidDate || todayISO(),
         notes: "Paid on import",
       });
     }

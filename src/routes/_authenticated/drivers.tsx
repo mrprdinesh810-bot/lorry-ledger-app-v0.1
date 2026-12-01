@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { todayISO } from "@/lib/date";
+import { syncReminders } from "@/lib/reminders";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,7 +18,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Pencil, Trash2, Plus } from "lucide-react";
+import { Pencil, Trash2, Plus, Phone } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/drivers")({
@@ -45,7 +47,8 @@ function DriversPage() {
 
   async function load() {
     setLoading(true);
-    const { data } = await supabase.from("drivers").select("*").order("name");
+    const { data, error } = await supabase.from("drivers").select("*").order("name");
+    if (error) toast.error(error.message);
     setDrivers(data ?? []);
     setLoading(false);
   }
@@ -60,18 +63,83 @@ function DriversPage() {
   }
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="p-4 md:p-6 space-y-4 md:space-y-6">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-semibold">Drivers</h1>
+          <h1 className="text-xl md:text-2xl font-semibold">Drivers</h1>
           <p className="text-sm text-muted-foreground">Driver pool, assigned per trip.</p>
         </div>
-        <Button onClick={() => { setEditing(null); setOpen(true); }}>
+        <Button className="min-h-11" onClick={() => { setEditing(null); setOpen(true); }}>
           <Plus className="h-4 w-4 mr-1" /> Add Driver
         </Button>
       </div>
 
-      <div className="border rounded-md">
+      {/* Mobile Cards */}
+      <div className="md:hidden space-y-2.5">
+        {loading ? (
+          <div className="text-center py-8 text-sm text-muted-foreground">Loading…</div>
+        ) : drivers.length === 0 ? (
+          <div className="text-center py-8 text-sm text-muted-foreground border rounded-lg bg-card">No drivers yet.</div>
+        ) : (
+          drivers.map((d) => {
+            const days = d.license_expiry ? daysUntil(d.license_expiry) : null;
+            return (
+              <div key={d.id} className="rounded-lg border bg-card p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-base">{d.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {d.license_number ? `Licence: ${d.license_number}` : "No licence number"}
+                      {d.license_expiry ? ` · Exp: ${new Date(d.license_expiry).toLocaleDateString("en-IN")}` : ""}
+                    </div>
+                  </div>
+                  {days !== null && days < 0 && <Badge variant="destructive">Expired</Badge>}
+                  {days !== null && days >= 0 && days <= 30 && <Badge variant="destructive">{days}d</Badge>}
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t">
+                  {d.phone ? (
+                    <a
+                      href={`tel:${d.phone.replace(/\s+/g, "")}`}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-primary min-h-10 px-2"
+                    >
+                      <Phone className="h-4 w-4" />
+                      {d.phone}
+                    </a>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">No phone</span>
+                  )}
+                  <div className="flex gap-1">
+                    <Button size="sm" variant="ghost" className="min-h-10 min-w-10" onClick={() => { setEditing(d); setOpen(true); }}>
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button size="sm" variant="ghost" className="min-h-10 min-w-10">
+                          <Trash2 className="h-4 w-4 text-destructive" />
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>Delete {d.name}?</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            Trips referencing this driver will be kept but unlinked.
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Cancel</AlertDialogCancel>
+                          <AlertDialogAction onClick={() => handleDelete(d.id)}>Delete</AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="hidden md:block border rounded-md">
         <Table>
           <TableHeader>
             <TableRow>
@@ -148,14 +216,14 @@ function DriverFormDialog({
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [lic, setLic] = useState("");
-  const [exp, setExp] = useState(new Date().toISOString().slice(0, 10));
+  const [exp, setExp] = useState(todayISO);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setName(driver?.name ?? "");
     setPhone(driver?.phone ?? "");
     setLic(driver?.license_number ?? "");
-    setExp(driver?.license_expiry ?? new Date().toISOString().slice(0, 10));
+    setExp(driver?.license_expiry ?? todayISO());
   }, [driver, open]);
 
   async function save() {

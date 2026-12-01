@@ -23,21 +23,26 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
-const items = [
+const mainItems = [
   { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard },
-  { title: "Lorries", url: "/lorries", icon: Truck },
-  { title: "Drivers", url: "/drivers", icon: Users },
   { title: "Trips", url: "/trips", icon: RouteIcon },
   { title: "Expenses", url: "/expenses", icon: Wallet },
+  { title: "Lorries", url: "/lorries", icon: Truck },
+  { title: "Drivers", url: "/drivers", icon: Users },
   { title: "Documents", url: "/documents", icon: FileWarning },
   { title: "Reports", url: "/reports", icon: FileSpreadsheet },
-  { title: "Settings", url: "/settings", icon: Settings },
 ];
 
 export function AppSidebar() {
-  const { state } = useSidebar();
-  const collapsed = state === "collapsed";
+  const { state, isMobile, setOpenMobile } = useSidebar();
+  const collapsed = state === "collapsed" && !isMobile;
   const pathname = useRouterState({ select: (r) => r.location.pathname });
+
+  const closeIfMobile = () => {
+    if (isMobile) setOpenMobile(false);
+  };
+
+  const settingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
 
   return (
     <Sidebar collapsible="icon">
@@ -46,13 +51,13 @@ export function AppSidebar() {
           <SidebarGroupLabel>MR Transport</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {items.map((item) => {
+              {mainItems.map((item) => {
                 const active = pathname === item.url || pathname.startsWith(item.url + "/");
                 return (
                   <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild isActive={active}>
-                      <Link to={item.url} className="flex items-center gap-2">
-                        <item.icon className="h-4 w-4" />
+                    <SidebarMenuButton asChild isActive={active} className="min-h-11">
+                      <Link to={item.url} onClick={closeIfMobile} className="flex items-center gap-2.5">
+                        <item.icon className="h-4 w-4 shrink-0" />
                         {!collapsed && <span>{item.title}</span>}
                       </Link>
                     </SidebarMenuButton>
@@ -63,8 +68,18 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter>
-        <div className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground">
+      <SidebarFooter className="border-t">
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild isActive={settingsActive} className="min-h-11">
+              <Link to="/settings" onClick={closeIfMobile} className="flex items-center gap-2.5">
+                <Settings className="h-4 w-4 shrink-0" />
+                {!collapsed && <span>Settings</span>}
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+        <div className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
           <HardDrive className="h-3.5 w-3.5 shrink-0" />
           {!collapsed && <span>Local Offline Ledger</span>}
         </div>

@@ -14,4 +14,14 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          xlsx: ["xlsx-js-style", "xlsx"],
+          router: ["@tanstack/react-router"],
+        },
+      },
+    },
+  },
 });

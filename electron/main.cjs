@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Notification } = require("electron");
 const { autoUpdater } = require("electron-updater");
 const path = require("path");
 const fs = require("fs");
@@ -67,12 +67,15 @@ Menu.setApplicationMenu(null);
 ipcMain.handle("db:read", async () => {
   const dbPath = getDbPath();
   try {
-    if (!fs.existsSync(dbPath)) return null;
+    if (!fs.existsSync(dbPath)) {
+      return { ok: true, exists: false, data: null };
+    }
     const raw = fs.readFileSync(dbPath, "utf8");
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return { ok: true, exists: true, data: parsed };
   } catch (err) {
     console.error("Failed to read local DB:", err);
-    return null;
+    return { ok: false, exists: true, error: err?.message || "Failed to read database file" };
   }
 });
 
@@ -411,8 +414,10 @@ ipcMain.handle("app:check-update", async (_event, { sourceUrl }) => {
   });
 
   const rawTag = String(data.tag_name || data.version || "").replace(/^v/i, "");
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const exeAsset = assets.find((a) => /\.exe$/i.test(String(a?.name || "")));
   const downloadUrl =
-    data.assets?.[0]?.browser_download_url ||
+    exeAsset?.browser_download_url ||
     data.html_url ||
     data.downloadUrl ||
     data.url ||
@@ -461,6 +466,27 @@ ipcMain.handle("app:start-auto-update", async () => {
 ipcMain.handle("app:install-auto-update", () => {
   autoUpdater.quitAndInstall(false, true);
 });
+
+ipcMain.handle("app:show-notification", (_event, { title, body }) => {
+  if (!Notification.isSupported()) return { ok: false, reason: "Notifications not supported" };
+  const n = new Notification({
+    title: String(title || "MR Transport Ledger"),
+    body: String(body || ""),
+    icon: path.join(__dirname, process.platform === "win32" ? "icon.ico" : "icon-source.png"),
+  });
+  n.on("click", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  n.show();
+  return { ok: true };
+});
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.mrtransport.ledger");
+}
 
 app.whenReady().then(createWindow);
 

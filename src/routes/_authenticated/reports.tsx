@@ -2,6 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx-js-style";
 import { supabase } from "@/integrations/supabase/client";
+import { todayISO } from "@/lib/date";
+import { getPlatform } from "@/platform";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -63,8 +65,8 @@ type TripGroup = {
 function ReportsPage() {
   const [lorries, setLorries] = useState<Lorry[]>([]);
   const [lorryId, setLorryId] = useState("");
-  const [from, setFrom] = useState(new Date().toISOString().slice(0, 10));
-  const [to, setTo] = useState(new Date().toISOString().slice(0, 10));
+  const [from, setFrom] = useState(todayISO);
+  const [to, setTo] = useState(todayISO);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [legs, setLegs] = useState<Leg[]>([]);
   const [expenses, setExpenses] = useState<Exp[]>([]);
@@ -551,7 +553,8 @@ function ReportsPage() {
       XLSX.utils.book_append_sheet(wb, ws, "Ledger");
       const safe = (lorry?.reg_number || "lorry").replace(/[^a-z0-9]/gi, "_");
       const fname = `Lorry_${safe}${from ? `_${from}` : ""}${to ? `_to_${to}` : ""}.xlsx`;
-      XLSX.writeFile(wb, fname);
+      const out = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+      await getPlatform().files.saveAndShareXlsx(new Uint8Array(out), fname);
       toast.success("Exported");
     } catch (e: any) {
       toast.error(e.message || "Export failed");
